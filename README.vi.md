@@ -13,7 +13,7 @@
 
 [English](README.md) · **Tiếng Việt** · [简体中文](README.zh-CN.md)
 
-[Bắt đầu nhanh](#bắt-đầu-nhanh) · [Kiến trúc hệ thống](#kiến-trúc-hệ-thống) · [Tài liệu (tiếng Anh)](GUIDE.md)
+[Bắt đầu nhanh](#bắt-đầu-nhanh) · [Kiến trúc hệ thống](#kiến-trúc-hệ-thống)
 
 <img src="assets/readme/workspace.webp" alt="Open Prism: mã LaTeX, bản PDF đã biên dịch, và trợ lý AI đề xuất hai chỗ sửa dưới dạng diff để chấp nhận hay từ chối" width="100%">
 
@@ -80,15 +80,11 @@ just start      # chạy cả hai và in ra link đăng nhập
 ### Kết nối mô hình
 
 1. Mở **Settings** từ danh sách project. Ở mục **Add a provider**, chọn loại provider, dán API
-   key rồi bấm **Add provider**. Xem [AI providers](GUIDE.md#ai-providers) (tiếng Anh) để biết
-   lấy key ở đâu, hoặc cách dùng mô hình chạy trên máy.
+   key rồi bấm **Add provider**.
 2. Bấm **Test connection** để xem danh sách mô hình của provider.
 3. Ở mục **Models**, chọn một mô hình cho **Agent** (trợ lý) và, nếu muốn, một mô hình nhanh
    hơn cho **Fast** (thao tác nhanh, gợi ý khi gõ, ảnh thành LaTeX). Bấm **Save models**.
 4. Tạo một project, biên dịch bằng `Ctrl+Enter`, và mở trợ lý bằng nút hình robot.
-
-Chi tiết cài đặt (kiểm tra file tải về, thêm vào menu ứng dụng, đổi cổng, sao lưu) và tài liệu
-đầy đủ (server mode, tính năng, provider AI, xử lý sự cố) có ở [GUIDE.md](GUIDE.md) (tiếng Anh).
 
 ## Kiến trúc hệ thống
 

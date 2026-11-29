@@ -13,7 +13,7 @@
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · **简体中文**
 
-[快速开始](#快速开始) · [系统架构](#系统架构) · [文档（英文）](GUIDE.md)
+[快速开始](#快速开始) · [系统架构](#系统架构)
 
 <img src="assets/readme/workspace.webp" alt="Open Prism：LaTeX 源码、编译后的 PDF，以及以 diff 形式提出两处修改、等待接受或拒绝的 AI 助手" width="100%">
 
@@ -78,15 +78,11 @@ just start      # 同时运行两者，并打印登录链接
 ### 连接模型
 
 1. 在项目列表中打开 **Settings**。在 **Add a provider** 下选择类型，粘贴 API 密钥，然后点击
-   **Add provider**。如何获取密钥或使用本地模型，请参阅（英文）
-   [AI providers](GUIDE.md#ai-providers)。
+   **Add provider**。
 2. 点击 **Test connection**，列出该服务商的可用模型。
 3. 在 **Models** 下为 **Agent**（助手）选择模型；如有需要，再为 **Fast**（快捷操作、补全
    建议、图片转 LaTeX）选择一个更快的模型。点击 **Save models**。
 4. 新建项目，按 `Ctrl+Enter` 编译，然后点击机器人按钮打开助手。
-
-安装细节（校验下载文件、添加到应用菜单、修改端口、备份）以及完整文档（服务器模式、功能、
-AI 提供商、故障排查）请参阅（英文）[GUIDE.md](GUIDE.md)。
 
 ## 系统架构
 
