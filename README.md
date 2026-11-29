@@ -13,7 +13,7 @@
 
 **English** · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md)
 
-[Quickstart](#quickstart) · [Architecture](#architecture) · [Documentation](GUIDE.md)
+[Quickstart](#quickstart) · [Architecture](#architecture)
 
 <img src="assets/readme/workspace.webp" alt="Open Prism: the LaTeX source, the compiled PDF, and the AI assistant proposing two fixes as a diff to accept or reject" width="100%">
 
@@ -80,16 +80,12 @@ just start      # runs both and prints a sign-in link
 ### Connect a model
 
 1. Open **Settings** from the project list. Under **Add a provider**, pick the type, paste
-   your API key and click **Add provider**. See [AI providers](GUIDE.md#ai-providers) for where to get
-   a key, or how to use a model on your own machine.
+   your API key and click **Add provider**.
 2. Click **Test connection**: it lists the provider's models.
 3. Under **Models**, choose a model for **Agent** (the assistant) and, if you like, a quicker
    one for **Fast** (quick actions, suggestions, Image to LaTeX). Click **Save models**.
 4. Create a project, compile it with `Ctrl+Enter`, and open the assistant with the robot
    button.
-
-Installation details (checking downloads, the desktop menu entry, ports, backups) and the full
-documentation (server mode, features, AI providers, troubleshooting) are in [GUIDE.md](GUIDE.md).
 
 ## Architecture
 
