@@ -203,7 +203,11 @@ test("import, edit, compile, and accept an edit from the assistant", async ({
     expect(results.some((text) => text.includes(TYPED))).toBe(true);
   });
 
-  await test.step("compile again", async () => {
+  await test.step("compile the whole project again", async () => {
+    await page
+      .getByRole("navigation", { name: "Project files" })
+      .getByTitle("main.tex", { exact: true })
+      .click();
     await compile(page, projectId, () =>
       page.getByRole("button", { name: "Compile", exact: true }).click(),
     );

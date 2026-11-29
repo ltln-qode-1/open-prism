@@ -18,6 +18,8 @@ use ts_rs::TS;
 use crate::engines::{EngineInfo, EngineKind, EngineRuntime};
 use crate::paths::RelPath;
 
+mod preview;
+
 /// The TeX engine a project asks for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -292,9 +294,29 @@ pub async fn compile(
     engines: &[EngineInfo],
     cancel: &CancellationToken,
 ) -> CompileOutcome {
+    compile_input(job, None, engines, cancel).await
+}
+
+/// Compiles a different document or a fragment using the configured main document.
+pub async fn compile_preview(
+    job: &CompileJob,
+    target: &RelPath,
+    engines: &[EngineInfo],
+    cancel: &CancellationToken,
+) -> CompileOutcome {
     let started = Instant::now();
-    let started_at = SystemTime::now();
-    let failure = |message: String| CompileOutcome {
+    let (job, target) = (job.clone(), target.clone());
+    match tokio::task::spawn_blocking(move || preview::prepare(job, &target)).await {
+        Ok(Ok(preview)) => {
+            compile_input(&preview.job, preview.source.as_deref(), engines, cancel).await
+        }
+        Ok(Err(message)) => compile_error(started, message),
+        Err(err) => compile_error(started, format!("cannot prepare the preview: {err}")),
+    }
+}
+
+fn compile_error(started: Instant, message: String) -> CompileOutcome {
+    CompileOutcome {
         status: CompileStatus::Error,
         program: None,
         runtime: None,
@@ -305,7 +327,18 @@ pub async fn compile(
         bib_log: None,
         console: String::new(),
         message: Some(message),
-    };
+    }
+}
+
+async fn compile_input(
+    job: &CompileJob,
+    source_path: Option<&Path>,
+    engines: &[EngineInfo],
+    cancel: &CancellationToken,
+) -> CompileOutcome {
+    let started = Instant::now();
+    let started_at = SystemTime::now();
+    let failure = |message: String| compile_error(started, message);
 
     let main_path = job.main_file.to_path(&job.project_root);
     let source = match tokio::fs::read(&main_path).await {
@@ -350,7 +383,8 @@ pub async fn compile(
             job.build_dir.display()
         ));
     }
-    let invocation = match build_invocation(job, program, engine) {
+    let input = source_path.unwrap_or_else(|| Path::new(job.main_file.as_str()));
+    let invocation = match invocation_for_input(job, program, engine, input) {
         Ok(invocation) => invocation,
         Err(message) => return failure(message),
     };
@@ -373,7 +407,10 @@ pub async fn compile(
         Exit::Code(code) => (CompileStatus::Failed, code),
     };
 
-    let stem = job.main_file.file_stem();
+    let stem = input
+        .file_stem()
+        .unwrap_or(input.as_os_str())
+        .to_string_lossy();
     let output = |ext: &str| job.build_dir.join(format!("{stem}.{ext}"));
     // An unchanged document leaves the PDF untouched, so an old PDF counts after a clean exit.
     let pdf_is_current = is_fresh(&output("pdf"), started_at).await || exit_code == Some(0);
@@ -490,22 +527,55 @@ pub fn build_invocation(
     program: Program,
     engine: &EngineInfo,
 ) -> Result<Invocation, String> {
-    let main = job.main_file.as_str();
+    invocation_for_input(job, program, engine, Path::new(job.main_file.as_str()))
+}
+
+fn invocation_for_input(
+    job: &CompileJob,
+    program: Program,
+    engine: &EngineInfo,
+    input: &Path,
+) -> Result<Invocation, String> {
+    let main = file_argument(input);
     let mut outdir = OsString::from("-outdir=");
     outdir.push(&job.build_dir);
+    let (mode, compiler) = match program {
+        Program::Xelatex => ("-xelatex", "xelatex"),
+        Program::Lualatex => ("-lualatex", "lualatex"),
+        Program::Pdflatex | Program::Tectonic => ("-pdf", "pdflatex"),
+    };
     let mut latexmk_args: Vec<OsString> = vec![
-        match program {
-            Program::Xelatex => "-xelatex",
-            Program::Lualatex => "-lualatex",
-            Program::Pdflatex | Program::Tectonic => "-pdf",
-        }
-        .into(),
+        mode.into(),
         "-f".into(),
         "-interaction=nonstopmode".into(),
         "-file-line-error".into(),
         "-synctex=1".into(),
         outdir,
     ];
+    // With openin_any=p, TeX Live 2025 and older refuse an absolute input path, and any path
+    // through a dot directory such as ~/.local. TeX reads a relative name from
+    // -output-directory first, but latexmk turns a source it cannot find into an absolute
+    // path. So latexmk gets the main file and a job name, and the compiler gets a source made
+    // in the build dir by name. Tectonic has neither restriction and keeps the full path.
+    let latexmk_main = match input.strip_prefix(&job.build_dir) {
+        Ok(name) => {
+            // latexmk runs this command through a shell.
+            let name = name
+                .to_str()
+                .filter(|name| {
+                    !name.starts_with(['-', '.'])
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                })
+                .ok_or_else(|| format!("cannot compile `{}` by name", name.display()))?;
+            let stem = name.strip_suffix(".tex").unwrap_or(name);
+            latexmk_args.push(format!("-jobname={stem}").into());
+            latexmk_args.push(format!("-{compiler}={compiler} %O {name}").into());
+            file_argument(Path::new(job.main_file.as_str()))
+        }
+        Err(_) => main.clone(),
+    };
 
     match (&engine.runtime, program) {
         (EngineRuntime::Native { path }, Program::Tectonic) => {
@@ -513,7 +583,7 @@ pub fn build_invocation(
                 .map(OsString::from)
                 .to_vec();
             args.extend(["--outdir".into(), job.build_dir.clone().into_os_string()]);
-            args.push(main.into());
+            args.push(main);
             Ok(Invocation {
                 program: PathBuf::from(path),
                 args,
@@ -526,7 +596,7 @@ pub fn build_invocation(
         (EngineRuntime::Native { path }, _) => {
             // A project's latexmkrc is Perl code: never run it on the host.
             latexmk_args.push("-norc".into());
-            latexmk_args.push(main.into());
+            latexmk_args.push(latexmk_main);
             Ok(Invocation {
                 program: PathBuf::from(path),
                 args: latexmk_args,
@@ -583,7 +653,7 @@ pub fn build_invocation(
             args.extend(["-w".into(), job.project_root.clone().into_os_string()]);
             args.extend([image.into(), "latexmk".into()]);
             args.extend(latexmk_args);
-            args.push(main.into());
+            args.push(latexmk_main);
             Ok(Invocation {
                 program: docker.clone(),
                 args,
@@ -593,6 +663,15 @@ pub fn build_invocation(
                 container: Some((docker, job.container_name.clone())),
             })
         }
+    }
+}
+
+/// A file name that starts with `-` would be read as an option.
+fn file_argument(path: &Path) -> OsString {
+    if path.to_string_lossy().starts_with('-') {
+        Path::new(".").join(path).into_os_string()
+    } else {
+        path.as_os_str().to_owned()
     }
 }
 
@@ -985,6 +1064,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_build_dir_source_reaches_tex_by_name() {
+        // TeX Live 2025 refuses /home/u/.local/share/open-prism/build/p1/.preview-x/…
+        // under openin_any=p, but finds a relative name in -output-directory.
+        let mut job = job(Path::new("/home/u/.local/share/open-prism"));
+        job.build_dir = job.build_dir.join(".preview-x");
+        let source = job.build_dir.join("openprism-preview.tex");
+        let latexmk = native(EngineKind::Latexmk, "/usr/bin/latexmk");
+        for (program, option) in [
+            (
+                Program::Pdflatex,
+                "-pdflatex=pdflatex %O openprism-preview.tex",
+            ),
+            (
+                Program::Xelatex,
+                "-xelatex=xelatex %O openprism-preview.tex",
+            ),
+            (
+                Program::Lualatex,
+                "-lualatex=lualatex %O openprism-preview.tex",
+            ),
+        ] {
+            let args = invocation_for_input(&job, program, &latexmk, &source)
+                .unwrap()
+                .args;
+            assert_eq!(
+                args[args.len() - 4..],
+                ["-jobname=openprism-preview", option, "-norc", "main.tex"].map(OsString::from)
+            );
+        }
+        let unsafe_source = job.build_dir.join("a b;c.tex");
+        assert!(invocation_for_input(&job, Program::Pdflatex, &latexmk, &unsafe_source).is_err());
+        let tectonic = native(EngineKind::Tectonic, "/usr/bin/tectonic");
+        let invocation = invocation_for_input(&job, Program::Tectonic, &tectonic, &source);
+        assert_eq!(invocation.unwrap().args.last().unwrap(), source.as_os_str());
+    }
+
     #[cfg(unix)]
     #[test]
     fn docker_runs_isolated_with_same_path_mounts() {
@@ -1164,6 +1280,73 @@ mod tests {
         assert!(outcome.has_pdf);
         assert!(job.run_dir.join(SYNCTEX_FILE).is_file());
         assert!(outcome.log.unwrap().contains("This is pdfTeX"));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Docker and the texlive/texlive image"]
+    async fn previews_an_include_with_checkpoints_and_original_synctex() {
+        let engine = docker_engine().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = docker_job(
+            dir.path(),
+            "preview",
+            r"\documentclass{report}
+\newcommand{\projecttext}{Defined in the preamble.}
+\begin{document}
+Cover
+\include{chapters/first}
+\include{chapters/second}
+Back matter
+\end{document}",
+        );
+        job.timeout = Duration::from_secs(60);
+        let chapters = job.project_root.join("chapters");
+        std::fs::create_dir(&chapters).unwrap();
+        std::fs::write(chapters.join("first.tex"), r"\chapter{First}").unwrap();
+        std::fs::write(
+            chapters.join("second.tex"),
+            "\\chapter{Second}\n\\projecttext\n",
+        )
+        .unwrap();
+
+        let outcome = compile(
+            &job,
+            std::slice::from_ref(&engine),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(
+            outcome.status,
+            CompileStatus::Success,
+            "{}",
+            outcome.console
+        );
+        let main_aux = std::fs::read(job.build_dir.join("main.aux")).unwrap();
+        // An error in another chapter must not affect the preview.
+        std::fs::write(chapters.join("first.tex"), r"\undefinedcommand").unwrap();
+        job.run_dir = dir.path().join("preview-run");
+        let target = RelPath::parse("chapters/second.tex").unwrap();
+        let outcome = compile_preview(&job, &target, &[engine], &CancellationToken::new()).await;
+        assert_eq!(
+            outcome.status,
+            CompileStatus::Success,
+            "{}",
+            outcome.console
+        );
+        assert!(outcome.log.unwrap().contains("Chapter 2."));
+        let pdf = std::fs::read(job.run_dir.join(PDF_FILE)).unwrap();
+        assert_eq!(
+            crate::pdf_pages::PdfPages::load(&pdf).unwrap().page_count(),
+            1
+        );
+        let sync = std::fs::read(job.run_dir.join(SYNCTEX_FILE)).unwrap();
+        let sync = crate::synctex::SyncTex::from_gz(&sync).unwrap();
+        let rects = sync.forward(&target.to_path(&job.project_root), 2, None);
+        assert_eq!(rects.first().map(|rect| rect.page), Some(1));
+        assert_eq!(
+            std::fs::read(job.build_dir.join("main.aux")).unwrap(),
+            main_aux
+        );
     }
 
     #[tokio::test]

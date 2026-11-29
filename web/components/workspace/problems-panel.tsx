@@ -92,13 +92,16 @@ export function ProblemsPanel({
                         {diagnostic.details.split("\n")[0]}
                       </span>
                     )}
+                    {diagnostic.file && (
+                      <span
+                        className="block truncate font-mono text-muted"
+                        title={diagnostic.file}
+                      >
+                        {diagnostic.file}
+                        {diagnostic.line !== null && `:${diagnostic.line}`}
+                      </span>
+                    )}
                   </span>
-                  {diagnostic.file && (
-                    <span className="shrink-0 font-mono text-muted">
-                      {diagnostic.file}
-                      {diagnostic.line !== null && `:${diagnostic.line}`}
-                    </span>
-                  )}
                 </button>
               </li>
             ))}
