@@ -1,7 +1,7 @@
 "use client";
 
 import { X } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 import { IconButton } from "./button";
 
 /**
@@ -15,6 +15,7 @@ export function Modal({
   description,
   children,
   wide = false,
+  viewport = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -22,11 +23,12 @@ export function Modal({
   description?: ReactNode;
   children: ReactNode;
   wide?: boolean;
+  viewport?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
     if (open && !element.open) element.showModal();
@@ -41,13 +43,21 @@ export function Modal({
   return (
     <dialog
       ref={dialog}
-      onClose={onClose}
+      onClose={open ? onClose : undefined}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
       aria-labelledby={titleId}
-      className={`m-auto w-[calc(100%-2rem)] ${wide ? "max-w-2xl" : "max-w-md"} rounded-lg border border-border bg-background text-foreground shadow-xl backdrop:bg-black/40`}
+      className={`m-auto rounded-lg border border-border bg-background text-foreground shadow-xl backdrop:bg-black/40 ${viewport ? "h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-6xl overflow-hidden sm:h-[calc(100dvh-2rem)] sm:w-[calc(100%-2rem)]" : `w-[calc(100%-2rem)] ${wide ? "max-w-2xl" : "max-w-md"}`}`}
     >
       {open && (
-        <div className="flex flex-col gap-4 p-5">
-          <div className="flex items-start justify-between gap-4">
+        <div
+          className={`flex flex-col ${viewport ? "h-full min-h-0" : "gap-4 p-5"}`}
+        >
+          <div
+            className={`flex justify-between gap-4 ${viewport ? "shrink-0 items-center border-b border-border px-3 py-1.5" : "items-start"}`}
+          >
             <div>
               <h2 id={titleId} className="text-base font-semibold">
                 {title}

@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import { IconButton } from "@/components/ui/button";
+import { Modal } from "@/components/ui/modal";
 import type { PdfRect } from "@/lib/api/types/PdfRect";
 import {
   captureScale,
@@ -36,6 +37,14 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 export type Highlight = { rects: PdfRect[]; nonce: number };
 
 type Size = { width: number; height: number };
+
+type ExplicitDestination = [
+  page: number | { num: number; gen: number },
+  mode: { name: string },
+  ...coordinates: (number | null)[],
+];
+type Destination = string | ExplicitDestination;
+type PageLink = { id: string; destination: Destination; rect: Rect };
 
 const PADDING = 16;
 const GAP = 12;
@@ -79,17 +88,23 @@ export function PdfViewer({
   const [sizes, setSizes] = useState<Size[]>([]);
   const [scale, setScale] = useState(1);
   const [fitWidth, setFitWidth] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const anchor = useRef<Anchor | null>(null);
   const layout = useRef({ sizes, scale });
   layout.current = { sizes, scale };
+  const activeDoc = useRef(doc);
+  activeDoc.current = doc;
+  const navigation = useRef(0);
 
   const captureAnchor = useCallback(() => {
     const element = container.current;
     const { sizes: current, scale: currentScale } = layout.current;
-    if (!element || current.length === 0) return;
+    if (!element?.clientHeight || current.length === 0) return;
     const tops = pageTops(current, currentScale);
     const y = element.scrollTop;
     let page = 0;
@@ -144,6 +159,7 @@ export function PdfViewer({
   useEffect(() => () => void doc?.loadingTask.destroy(), [doc]);
 
   // Fit to width when asked, and whenever the panel is resized.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: expanding replaces the scroll container.
   useEffect(() => {
     const element = container.current;
     if (!element || !fitWidth || sizes.length === 0) return;
@@ -159,10 +175,14 @@ export function PdfViewer({
     const observer = new ResizeObserver(fit);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [fitWidth, sizes, captureAnchor]);
+  }, [fitWidth, sizes, captureAnchor, expanded]);
 
-  // Restore the reading position after a reload or zoom.
+  // Restore the reading position after a reload, zoom, or change of viewport.
   useLayoutEffect(() => {
+    if (!expanded && restoreFocus.current) {
+      expandButton.current?.focus({ preventScroll: true });
+      restoreFocus.current = false;
+    }
     const element = container.current;
     const saved = anchor.current;
     if (!element || !saved || sizes.length === 0) return;
@@ -170,7 +190,7 @@ export function PdfViewer({
     const tops = pageTops(sizes, scale);
     element.scrollTop = tops[page] + saved.ratio * sizes[page].height * scale;
     anchor.current = null;
-  }, [sizes, scale]);
+  }, [sizes, scale, expanded]);
 
   // Scroll to and flash SyncTeX rectangles.
   useEffect(() => {
@@ -229,7 +249,43 @@ export function PdfViewer({
     setCurrentPage(page + 1);
   };
 
-  return (
+  const followLink = async (target: Destination) => {
+    if (!doc) return;
+    const request = ++navigation.current;
+    try {
+      const dest =
+        typeof target === "string" ? await doc.getDestination(target) : target;
+      if (!dest || !pdfjs.isValidExplicitDest(dest)) return;
+      const [page, mode, left, top, , upper] = dest as ExplicitDestination;
+      const index =
+        typeof page === "number" ? page : await doc.getPageIndex(page);
+      const targetPage = await doc.getPage(index + 1);
+      const element = container.current;
+      if (
+        !element ||
+        activeDoc.current !== doc ||
+        request !== navigation.current
+      ) {
+        return;
+      }
+      const { sizes: currentSizes, scale: currentScale } = layout.current;
+      const viewport = targetPage.getViewport({ scale: currentScale });
+      let y: number | null | undefined;
+      if (mode.name === "XYZ") y = top;
+      if (mode.name === "FitH" || mode.name === "FitBH") y = left;
+      if (mode.name === "FitR") y = upper;
+      const offset = y == null ? 0 : viewport.convertToViewportPoint(0, y)[1];
+      const pageTop = pageTops(currentSizes, currentScale)[index];
+      if (pageTop !== undefined) {
+        element.scrollTop =
+          pageTop + Math.min(viewport.height, Math.max(0, offset)) - PADDING;
+      }
+    } catch {
+      // A broken destination does not prevent reading the rest of the PDF.
+    }
+  };
+
+  const viewer = (
     <div className="flex h-full min-h-0 flex-col bg-zinc-100 dark:bg-zinc-900">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-background px-2 text-xs text-muted">
         <span className="tabular-nums">
@@ -244,20 +300,32 @@ export function PdfViewer({
         >
           <ZoomOut className="size-4" />
         </IconButton>
-        <span className="w-10 text-center tabular-nums">
-          {Math.round(scale * 100)}%
-        </span>
-        <IconButton label="Zoom in" onClick={() => zoom(1.2)} disabled={!doc}>
-          <ZoomIn className="size-4" />
-        </IconButton>
         <IconButton
           label="Fit width"
           onClick={() => setFitWidth(true)}
           disabled={!doc}
-          className={fitWidth ? "text-accent" : ""}
+          aria-pressed={fitWidth}
+          className="w-11 tabular-nums"
         >
-          <Maximize2 className="size-4" />
+          {Math.round(scale * 100)}%
         </IconButton>
+        <IconButton label="Zoom in" onClick={() => zoom(1.2)} disabled={!doc}>
+          <ZoomIn className="size-4" />
+        </IconButton>
+        {!expanded && (
+          <IconButton
+            ref={expandButton}
+            label="Expand PDF"
+            aria-haspopup="dialog"
+            onClick={() => {
+              captureAnchor();
+              setExpanded(true);
+            }}
+            disabled={!doc}
+          >
+            <Maximize2 className="size-4" />
+          </IconButton>
+        )}
         {url && (
           <PageDownload
             pdfUrl={url}
@@ -311,12 +379,31 @@ export function PdfViewer({
                   onInverseSearch?.(index + 1, point.x, point.y)
                 }
                 onRegion={(rect) => void capture(index, rect)}
+                onLink={(destination) => void followLink(destination)}
               />
             ))}
           </div>
         )}
       </div>
     </div>
+  );
+
+  return (
+    <>
+      {!expanded && viewer}
+      <Modal
+        viewport
+        open={expanded}
+        title="PDF preview"
+        onClose={() => {
+          captureAnchor();
+          restoreFocus.current = true;
+          setExpanded(false);
+        }}
+      >
+        {expanded && viewer}
+      </Modal>
+    </>
   );
 }
 
@@ -330,6 +417,7 @@ function PdfPage({
   highlightNonce,
   onPoint,
   onRegion,
+  onLink,
 }: {
   doc: pdfjs.PDFDocumentProxy;
   index: number;
@@ -342,6 +430,7 @@ function PdfPage({
   onPoint: (point: Point) => void;
   /** A region dragged with the mouse, in PDF points. */
   onRegion: (rect: Rect) => void;
+  onLink: (destination: Destination) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -356,6 +445,11 @@ function PdfPage({
   // The click that ends a drag (or a cancelled one) is not a click.
   const ignoreClick = useRef(false);
   const [selection, setSelection] = useState<Rect | null>(null);
+  const [pageLinks, setPageLinks] = useState<{
+    doc: pdfjs.PDFDocumentProxy;
+    links: PageLink[];
+  } | null>(null);
+  const links = pageLinks?.doc === doc ? pageLinks.links : [];
 
   const local = (event: { clientX: number; clientY: number }): Point => {
     const bounds = box.current?.getBoundingClientRect();
@@ -365,14 +459,20 @@ function PdfPage({
     };
   };
 
-  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || event.pointerType === "touch") return;
+  const capturePointer = (event: PointerEvent<HTMLDivElement>) => {
     try {
       // Keep receiving the moves when the pointer leaves the page.
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
       // A pointer the browser does not track (scripted events): moves over the page only.
     }
+  };
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || event.pointerType === "touch") return;
+    ignoreClick.current = false;
+    // A link needs its own click. Capture only if it becomes a drag.
+    if (!(event.target instanceof HTMLButtonElement)) capturePointer(event);
     // Esc cancels the drag; the page has no focus, so listen on the window.
     const onKey = (key: KeyboardEvent) => {
       const current = drag.current;
@@ -397,6 +497,7 @@ function PdfPage({
     if (!current.dragging) {
       if (classifyGesture(current.start, point) === "click") return;
       current.dragging = true;
+      capturePointer(event);
     }
     setSelection(clampRect(current.start, point, size, scale));
   };
@@ -436,6 +537,45 @@ function PdfPage({
     observer.observe(element);
     return () => observer.disconnect();
   }, [root]);
+
+  useEffect(() => {
+    if (!visible || pageLinks?.doc === doc) return;
+    let cancelled = false;
+    (async () => {
+      const page = await doc.getPage(index + 1);
+      const viewport = page.getViewport({ scale: 1 });
+      const annotations = await page.getAnnotations({ intent: "display" });
+      if (cancelled) return;
+      const links: PageLink[] = [];
+      for (const annotation of annotations) {
+        if (
+          annotation.annotationType !== pdfjs.AnnotationType.LINK ||
+          !annotation.dest ||
+          !annotation.rect
+        )
+          continue;
+        const [x1, y1, x2, y2] = annotation.rect;
+        const [left, top] = viewport.convertToViewportPoint(x1, y1);
+        const [right, bottom] = viewport.convertToViewportPoint(x2, y2);
+        links.push({
+          id: annotation.id,
+          destination: annotation.dest,
+          rect: {
+            x: Math.min(left, right),
+            y: Math.min(top, bottom),
+            width: Math.abs(right - left),
+            height: Math.abs(bottom - top),
+          },
+        });
+      }
+      setPageLinks({ doc, links });
+    })().catch(() => {
+      // The PDF may have been replaced while reading its annotations.
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, index, pageLinks, visible]);
 
   useEffect(() => {
     const target = canvas.current;
@@ -484,6 +624,25 @@ function PdfPage({
         className="absolute inset-0 size-full"
         aria-label={`Page ${index + 1}`}
       />
+      {links.map(({ id, rect, destination }) => (
+        <button
+          key={id}
+          type="button"
+          aria-label="Go to linked PDF location"
+          className="absolute cursor-pointer rounded-sm hover:bg-sky-500/10 focus-visible:outline-2 focus-visible:outline-sky-600"
+          style={{
+            left: rect.x * scale,
+            top: rect.y * scale,
+            width: rect.width * scale,
+            height: rect.height * scale,
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (!ignoreClick.current && event.detail <= 1) onLink(destination);
+            ignoreClick.current = false;
+          }}
+        />
+      ))}
       {rects.map((rect, i) => (
         <div
           // Restart the animation for every new search.
