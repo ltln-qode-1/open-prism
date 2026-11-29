@@ -536,26 +536,46 @@ fn invocation_for_input(
     engine: &EngineInfo,
     input: &Path,
 ) -> Result<Invocation, String> {
-    let main = if input.to_string_lossy().starts_with('-') {
-        Path::new(".").join(input).into_os_string()
-    } else {
-        input.as_os_str().to_owned()
-    };
+    let main = file_argument(input);
     let mut outdir = OsString::from("-outdir=");
     outdir.push(&job.build_dir);
+    let (mode, compiler) = match program {
+        Program::Xelatex => ("-xelatex", "xelatex"),
+        Program::Lualatex => ("-lualatex", "lualatex"),
+        Program::Pdflatex | Program::Tectonic => ("-pdf", "pdflatex"),
+    };
     let mut latexmk_args: Vec<OsString> = vec![
-        match program {
-            Program::Xelatex => "-xelatex",
-            Program::Lualatex => "-lualatex",
-            Program::Pdflatex | Program::Tectonic => "-pdf",
-        }
-        .into(),
+        mode.into(),
         "-f".into(),
         "-interaction=nonstopmode".into(),
         "-file-line-error".into(),
         "-synctex=1".into(),
         outdir,
     ];
+    // With openin_any=p, TeX Live 2025 and older refuse an absolute input path, and any path
+    // through a dot directory such as ~/.local. TeX reads a relative name from
+    // -output-directory first, but latexmk turns a source it cannot find into an absolute
+    // path. So latexmk gets the main file and a job name, and the compiler gets a source made
+    // in the build dir by name. Tectonic has neither restriction and keeps the full path.
+    let latexmk_main = match input.strip_prefix(&job.build_dir) {
+        Ok(name) => {
+            // latexmk runs this command through a shell.
+            let name = name
+                .to_str()
+                .filter(|name| {
+                    !name.starts_with(['-', '.'])
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                })
+                .ok_or_else(|| format!("cannot compile `{}` by name", name.display()))?;
+            let stem = name.strip_suffix(".tex").unwrap_or(name);
+            latexmk_args.push(format!("-jobname={stem}").into());
+            latexmk_args.push(format!("-{compiler}={compiler} %O {name}").into());
+            file_argument(Path::new(job.main_file.as_str()))
+        }
+        Err(_) => main.clone(),
+    };
 
     match (&engine.runtime, program) {
         (EngineRuntime::Native { path }, Program::Tectonic) => {
@@ -576,7 +596,7 @@ fn invocation_for_input(
         (EngineRuntime::Native { path }, _) => {
             // A project's latexmkrc is Perl code: never run it on the host.
             latexmk_args.push("-norc".into());
-            latexmk_args.push(main);
+            latexmk_args.push(latexmk_main);
             Ok(Invocation {
                 program: PathBuf::from(path),
                 args: latexmk_args,
@@ -633,7 +653,7 @@ fn invocation_for_input(
             args.extend(["-w".into(), job.project_root.clone().into_os_string()]);
             args.extend([image.into(), "latexmk".into()]);
             args.extend(latexmk_args);
-            args.push(main);
+            args.push(latexmk_main);
             Ok(Invocation {
                 program: docker.clone(),
                 args,
@@ -643,6 +663,15 @@ fn invocation_for_input(
                 container: Some((docker, job.container_name.clone())),
             })
         }
+    }
+}
+
+/// A file name that starts with `-` would be read as an option.
+fn file_argument(path: &Path) -> OsString {
+    if path.to_string_lossy().starts_with('-') {
+        Path::new(".").join(path).into_os_string()
+    } else {
+        path.as_os_str().to_owned()
     }
 }
 
@@ -1033,6 +1062,43 @@ mod tests {
                 .env
                 .contains(&("max_print_line".into(), "10000".into()))
         );
+    }
+
+    #[test]
+    fn a_build_dir_source_reaches_tex_by_name() {
+        // TeX Live 2025 refuses /home/u/.local/share/open-prism/build/p1/.preview-x/…
+        // under openin_any=p, but finds a relative name in -output-directory.
+        let mut job = job(Path::new("/home/u/.local/share/open-prism"));
+        job.build_dir = job.build_dir.join(".preview-x");
+        let source = job.build_dir.join("openprism-preview.tex");
+        let latexmk = native(EngineKind::Latexmk, "/usr/bin/latexmk");
+        for (program, option) in [
+            (
+                Program::Pdflatex,
+                "-pdflatex=pdflatex %O openprism-preview.tex",
+            ),
+            (
+                Program::Xelatex,
+                "-xelatex=xelatex %O openprism-preview.tex",
+            ),
+            (
+                Program::Lualatex,
+                "-lualatex=lualatex %O openprism-preview.tex",
+            ),
+        ] {
+            let args = invocation_for_input(&job, program, &latexmk, &source)
+                .unwrap()
+                .args;
+            assert_eq!(
+                args[args.len() - 4..],
+                ["-jobname=openprism-preview", option, "-norc", "main.tex"].map(OsString::from)
+            );
+        }
+        let unsafe_source = job.build_dir.join("a b;c.tex");
+        assert!(invocation_for_input(&job, Program::Pdflatex, &latexmk, &unsafe_source).is_err());
+        let tectonic = native(EngineKind::Tectonic, "/usr/bin/tectonic");
+        let invocation = invocation_for_input(&job, Program::Tectonic, &tectonic, &source);
+        assert_eq!(invocation.unwrap().args.last().unwrap(), source.as_os_str());
     }
 
     #[cfg(unix)]
