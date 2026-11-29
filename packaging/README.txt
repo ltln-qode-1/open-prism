@@ -36,5 +36,6 @@ Check the download
   With the GitHub CLI, check it was built from the repository's source:
       gh attestation verify open-prism-{version}-linux-{arch}.tar.gz --repo nttung245/open-prism
 
-More: AI providers, troubleshooting and the full documentation are in the README on GitHub.
+More: AI providers, troubleshooting and the full documentation are in GUIDE.md on GitHub:
+    https://github.com/nttung245/open-prism/blob/main/GUIDE.md
 License: Apache License 2.0 (LICENSE, NOTICE). Node.js is under its own license (node/LICENSE).
