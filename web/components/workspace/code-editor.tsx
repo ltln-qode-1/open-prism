@@ -26,7 +26,11 @@ import {
   lintKeymap,
   setDiagnostics,
 } from "@codemirror/lint";
-import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+import {
+  highlightSelectionMatches,
+  openSearchPanel,
+  searchKeymap,
+} from "@codemirror/search";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import {
   drawSelection,
@@ -49,6 +53,7 @@ import {
   markAt,
   unmark,
 } from "@/lib/editor/insert-marks";
+import { searchPanel } from "@/lib/editor/search-panel";
 
 /** Commands the editor triggers in the workspace. */
 export type EditorActions = {
@@ -82,6 +87,8 @@ export type CodeEditorHandle = {
     text: string,
   ) => boolean;
   focus: () => void;
+  /** Opens find and replace, with the selected text as the search. */
+  openSearch: () => void;
   /** Remembers a position (the cursor by default) to insert text at later; returns its id. */
   mark: (pos?: number) => string | null;
   /**
@@ -161,6 +168,7 @@ export function createEditorState(
       rectangularSelection(),
       highlightActiveLine(),
       highlightSelectionMatches(),
+      searchPanel,
       lintGutter(),
       StreamLanguage.define(stex),
       syntaxHighlighting(highlightStyle),
@@ -374,6 +382,9 @@ export function CodeEditor({
       },
       focus() {
         view.current?.focus();
+      },
+      openSearch() {
+        if (view.current) openSearchPanel(view.current);
       },
       mark(pos) {
         const editor = view.current;
