@@ -2332,7 +2332,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openprism-ai"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "futures-util",
  "genai",
@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "openprism-core"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "flate2",
  "git2",
@@ -2378,11 +2378,11 @@ dependencies = [
 
 [[package]]
 name = "openprism-literature"
-version = "0.4.2"
+version = "0.4.3"
 
 [[package]]
 name = "openprism-server"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "argon2",
