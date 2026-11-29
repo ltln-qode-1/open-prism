@@ -42,6 +42,8 @@ OpenAI 的 AI LaTeX 写作环境 OpenAI Prism 将于 **2027 年 1 月 1 日**停
 - **编译**：使用 latexmk（自动选择 pdfLaTeX、XeLaTeX 或 LuaLaTeX）或 Tectonic，按
   `Ctrl+Enter` 编译，或在每次保存后自动编译。错误和警告会显示在编辑器和 Problems 列表中。
 - **双向 SyncTeX**：点击 PDF 跳转到对应源码，或按 `Ctrl+Alt+→` 在 PDF 中定位当前行。
+- **查找与替换**：在工作区任意位置按 `Ctrl+F`，在整个文件中查找，显示匹配数量，可区分大小写、
+  全词匹配或使用正则表达式。
 - **导出**：将项目下载为 ZIP 或 7z，下载完整 PDF，或只下载部分页面（例如 `3-7, 10`）。
 
 ### 像细心的合著者一样工作的助手

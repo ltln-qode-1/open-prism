@@ -46,6 +46,8 @@ A three-pane workspace with a file tree, a LaTeX editor and a live PDF preview.
   editor and in a Problems list.
 - **SyncTeX** both ways: click the PDF to jump to the source, or press `Ctrl+Alt+→` to find
   the line in the PDF.
+- **Find and replace** with `Ctrl+F` from anywhere in the workspace: the whole file, with a
+  match count, case, whole-word and regular-expression options.
 - **Export:** download a project as ZIP or 7z, the whole PDF, or only some pages (`3-7, 10`).
 
 ### An assistant that works like a careful co-author

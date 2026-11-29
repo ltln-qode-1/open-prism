@@ -46,6 +46,8 @@ Không gian làm việc ba khung: cây file, trình soạn LaTeX và bản xem t
   và trong danh sách Problems.
 - **SyncTeX hai chiều:** bấm vào PDF để nhảy tới dòng nguồn, hoặc bấm `Ctrl+Alt+→` để tìm dòng
   đó trong PDF.
+- **Tìm và thay thế** bằng `Ctrl+F` ở bất cứ đâu trong không gian làm việc: tìm trong cả file,
+  có số kết quả, tuỳ chọn phân biệt hoa thường, nguyên từ và biểu thức chính quy.
 - **Xuất file:** tải project dạng ZIP hoặc 7z, tải cả PDF, hoặc chỉ một số trang (`3-7, 10`).
 
 ### Trợ lý làm việc như một đồng tác giả cẩn thận

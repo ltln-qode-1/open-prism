@@ -100,6 +100,17 @@ const ENGINES: Array<{ value: ProjectEngine; label: string }> = [
 const AUTO_COMPILE_KEY = "openprism:auto-compile";
 const AUTO_COMPILE_DELAY_MS = 1500;
 
+/** Ctrl+F, or Cmd+F on Apple systems, where Ctrl+F moves the cursor in text fields. */
+function isFindShortcut(event: KeyboardEvent): boolean {
+  const apple = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+  const mod = apple
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+  return (
+    mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f"
+  );
+}
+
 function readAutoCompile(): boolean {
   try {
     return window.localStorage.getItem(AUTO_COMPILE_KEY) !== "off";
@@ -724,6 +735,12 @@ export default function Workspace({
       } else if (mod && event.key.toLowerCase() === "s") {
         event.preventDefault();
         actions.current.save();
+      } else if (isFindShortcut(event)) {
+        // The browser's find sees only the lines of the editor that are on screen.
+        const handle = editor.current;
+        if (!handle || document.querySelector("dialog[open]")) return;
+        event.preventDefault();
+        handle.openSearch();
       }
     };
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
