@@ -50,9 +50,22 @@ const PADDING = 16;
 const GAP = 12;
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 5;
+const clampScale = (scale: number) =>
+  Math.min(Math.max(scale, MIN_SCALE), MAX_SCALE);
 
-/** Where the reader is: a page and how far down it, so a reload or zoom can come back. */
-type Anchor = { page: number; ratio: number };
+/** Where the reader is, or the point under the cursor during a trackpad gesture. */
+type Anchor = {
+  page: number;
+  ratio: number;
+  offsetY: number;
+  horizontal?: { points: number; offsetX: number };
+};
+type ZoomGesture = Event & { scale: number; clientX: number; clientY: number };
+
+function pageLeft(sizes: Size[], scale: number, viewportWidth: number): number {
+  const width = Math.max(...sizes.map((size) => size.width)) * scale;
+  return Math.max(PADDING, (viewportWidth - width) / 2);
+}
 
 function pageTops(sizes: Size[], scale: number): number[] {
   const tops: number[] = [];
@@ -66,6 +79,8 @@ function pageTops(sizes: Size[], scale: number): number[] {
 
 export function PdfViewer({
   url,
+  documentKey,
+  sourcePath,
   downloadName,
   highlight,
   onInverseSearch,
@@ -74,6 +89,8 @@ export function PdfViewer({
 }: {
   /** PDF to show; changing it keeps the old pages on screen until the new ones are ready. */
   url: string | null;
+  documentKey: string;
+  sourcePath?: string;
   downloadName: string;
   highlight: Highlight | null;
   /** A click on a page: 1-based page and point in PDF points. */
@@ -95,22 +112,35 @@ export function PdfViewer({
   const [error, setError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const anchor = useRef<Anchor | null>(null);
+  const loadedKey = useRef<string | null>(null);
+  const shownHighlight = useRef<Highlight | null>(null);
   const layout = useRef({ sizes, scale });
   layout.current = { sizes, scale };
   const activeDoc = useRef(doc);
   activeDoc.current = doc;
   const navigation = useRef(0);
 
-  const captureAnchor = useCallback(() => {
+  const captureAnchor = useCallback((point?: Point) => {
     const element = container.current;
     const { sizes: current, scale: currentScale } = layout.current;
     if (!element?.clientHeight || current.length === 0) return;
+    const bounds = point && element.getBoundingClientRect();
+    const offsetY = point && bounds ? point.y - bounds.top : 0;
     const tops = pageTops(current, currentScale);
-    const y = element.scrollTop;
+    const y = element.scrollTop + offsetY;
     let page = 0;
     while (page + 1 < tops.length && tops[page + 1] <= y) page += 1;
     const height = current[page].height * currentScale;
-    anchor.current = { page, ratio: (y - tops[page]) / Math.max(height, 1) };
+    const saved: Anchor = { page, ratio: (y - tops[page]) / height, offsetY };
+    if (point && bounds) {
+      const offsetX = point.x - bounds.left;
+      const left = pageLeft(current, currentScale, element.clientWidth);
+      saved.horizontal = {
+        points: (element.scrollLeft + offsetX - left) / currentScale,
+        offsetX,
+      };
+    }
+    anchor.current = saved;
   }, []);
 
   // Load the document; keep the previous one visible meanwhile.
@@ -118,6 +148,7 @@ export function PdfViewer({
     if (!url) {
       setDoc(null);
       setSizes([]);
+      loadedKey.current = null;
       return;
     }
     let cancelled = false;
@@ -132,7 +163,14 @@ export function PdfViewer({
           ),
         );
         if (cancelled) return;
-        captureAnchor();
+        if (loadedKey.current === documentKey) {
+          captureAnchor();
+        } else {
+          anchor.current = null;
+          container.current?.scrollTo(0, 0);
+          setCurrentPage(1);
+        }
+        loadedKey.current = documentKey;
         setSizes(
           pages.map((page) => {
             const viewport = page.getViewport({ scale: 1 });
@@ -154,7 +192,7 @@ export function PdfViewer({
       // A document on screen is released by the effect below once it is replaced.
       if (!adopted) void task.destroy();
     };
-  }, [url, captureAnchor]);
+  }, [url, documentKey, captureAnchor]);
 
   useEffect(() => () => void doc?.loadingTask.destroy(), [doc]);
 
@@ -168,7 +206,7 @@ export function PdfViewer({
       const next = (element.clientWidth - 2 * PADDING) / widest;
       if (next > 0) {
         captureAnchor();
-        setScale(Math.min(Math.max(next, MIN_SCALE), MAX_SCALE));
+        setScale(clampScale(next));
       }
     };
     fit();
@@ -188,7 +226,13 @@ export function PdfViewer({
     if (!element || !saved || sizes.length === 0) return;
     const page = Math.min(saved.page, sizes.length - 1);
     const tops = pageTops(sizes, scale);
-    element.scrollTop = tops[page] + saved.ratio * sizes[page].height * scale;
+    element.scrollTop =
+      tops[page] + saved.ratio * sizes[page].height * scale - saved.offsetY;
+    if (saved.horizontal) {
+      const { points, offsetX } = saved.horizontal;
+      element.scrollLeft =
+        pageLeft(sizes, scale, element.clientWidth) + points * scale - offsetX;
+    }
     anchor.current = null;
   }, [sizes, scale, expanded]);
 
@@ -196,7 +240,14 @@ export function PdfViewer({
   useEffect(() => {
     const element = container.current;
     const first = highlight?.rects[0];
-    if (!element || !first || first.page > sizes.length) return;
+    if (
+      !element ||
+      !first ||
+      first.page > sizes.length ||
+      shownHighlight.current === highlight
+    )
+      return;
+    shownHighlight.current = highlight;
     const tops = pageTops(sizes, scale);
     element.scrollTo({
       top: Math.max(
@@ -207,13 +258,92 @@ export function PdfViewer({
     });
   }, [highlight, sizes, scale]);
 
-  const zoom = (factor: number) => {
-    captureAnchor();
-    setFitWidth(false);
-    setScale((current) =>
-      Math.min(Math.max(current * factor, MIN_SCALE), MAX_SCALE),
-    );
-  };
+  const zoom = useCallback(
+    (factor: number, point?: Point) => {
+      const current = layout.current.scale;
+      const next = clampScale(current * factor);
+      if (!Number.isFinite(next) || current === next) return;
+      captureAnchor(point);
+      setFitWidth(false);
+      setScale((scale) => clampScale(scale * factor));
+    },
+    [captureAnchor],
+  );
+
+  // Chromium and Firefox deliver a pinch as Ctrl+wheel. Safari also has gesture events.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: expanding replaces the scroll container.
+  useEffect(() => {
+    const element = container.current;
+    if (!element || !doc) return;
+    let gestureScale: number | null = null;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || !event.cancelable) return;
+      event.preventDefault();
+      if (gestureScale !== null) return;
+      const unit =
+        event.deltaMode === 1
+          ? 16
+          : event.deltaMode === 2
+            ? element.clientHeight
+            : 1;
+      zoom(Math.exp(-event.deltaY * unit * 0.01), {
+        x: event.clientX,
+        y: event.clientY,
+      });
+    };
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      gestureScale = 1;
+    };
+    const onGestureChange = (event: Event) => {
+      if (gestureScale === null) return;
+      event.preventDefault();
+      const { scale: next, clientX, clientY } = event as ZoomGesture;
+      if (!Number.isFinite(next) || next <= 0) return;
+      const point =
+        Number.isFinite(clientX) && Number.isFinite(clientY)
+          ? { x: clientX, y: clientY }
+          : undefined;
+      zoom(next / gestureScale, point);
+      gestureScale = next;
+    };
+    const onGestureEnd = (event: Event) => {
+      event.preventDefault();
+      gestureScale = null;
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        !event.ctrlKey ||
+        !event.altKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.getModifierState("AltGraph")
+      )
+        return;
+      const factor =
+        event.code === "Equal" ? 1.2 : event.code === "Minus" ? 1 / 1.2 : null;
+      if (factor === null) return;
+      event.preventDefault();
+      zoom(factor);
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    element.addEventListener("gesturestart", onGestureStart, {
+      passive: false,
+    });
+    element.addEventListener("gesturechange", onGestureChange, {
+      passive: false,
+    });
+    element.addEventListener("gestureend", onGestureEnd, { passive: false });
+    window.addEventListener("keydown", onKey);
+    return () => {
+      element.removeEventListener("wheel", onWheel);
+      element.removeEventListener("gesturestart", onGestureStart);
+      element.removeEventListener("gesturechange", onGestureChange);
+      element.removeEventListener("gestureend", onGestureEnd);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [doc, expanded, zoom]);
 
   /** Renders a region of a page again from the PDF, sharper than the screen, as a PNG. */
   const capture = async (pageIndex: number, rect: Rect) => {
@@ -291,10 +421,17 @@ export function PdfViewer({
         <span className="tabular-nums">
           {sizes.length > 0 ? `${currentPage} / ${sizes.length}` : "—"}
         </span>
+        {sourcePath && (
+          <span className="min-w-0 truncate px-1" title={sourcePath}>
+            {sourcePath.split("/").at(-1)}
+          </span>
+        )}
         <span className="flex-1" />
         {loading && <LoaderCircle className="size-3.5 animate-spin" />}
         <IconButton
           label="Zoom out"
+          title="Zoom out (Ctrl+Alt+−)"
+          aria-keyshortcuts="Control+Alt+-"
           onClick={() => zoom(1 / 1.2)}
           disabled={!doc}
         >
@@ -309,7 +446,13 @@ export function PdfViewer({
         >
           {Math.round(scale * 100)}%
         </IconButton>
-        <IconButton label="Zoom in" onClick={() => zoom(1.2)} disabled={!doc}>
+        <IconButton
+          label="Zoom in"
+          title="Zoom in (Ctrl+Alt+=)"
+          aria-keyshortcuts="Control+Alt+="
+          onClick={() => zoom(1.2)}
+          disabled={!doc}
+        >
           <ZoomIn className="size-4" />
         </IconButton>
         {!expanded && (

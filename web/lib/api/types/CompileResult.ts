@@ -7,7 +7,11 @@ import type { RuntimeKind } from "./RuntimeKind";
 /**
  * Outcome of one compilation, as shown in the UI.
  */
-export type CompileResult = { runId: string, status: CompileStatus, program: Program | null, runtime: RuntimeKind | null, 
+export type CompileResult = { runId: string, 
+/**
+ * Project-relative file for a preview. Absent for full project builds.
+ */
+target?: string, status: CompileStatus, program: Program | null, runtime: RuntimeKind | null, 
 /**
  * Unix time in milliseconds.
  */

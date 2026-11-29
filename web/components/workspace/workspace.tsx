@@ -299,47 +299,97 @@ export default function Workspace({
   }, [tree.data, project.mainFile, store]);
 
   // --- compilation -------------------------------------------------------------------
+  const [running, setRunning] = useState(false);
   const latest = useQuery({
     queryKey: ["compile-latest", id],
     queryFn: () =>
       apiJson<CompileResult | null>(`/api/projects/${id}/compile/latest`),
+    refetchInterval: running ? 1500 : false,
   });
   const [result, setResult] = useState<CompileResult | null>(null);
-  const [pdfRun, setPdfRun] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
+  const [pdf, setPdf] = useState<CompileResult | null>(null);
+  const pdfRun = pdf?.runId ?? null;
+  const [highlight, setHighlight] = useState<Highlight | null>(null);
   const requested = useRef<string | null>(null);
+  const compileSequence = useRef(0);
+  const starting = useRef<number | null>(null);
+  const finished = useRef<CompileResult | null>(null);
+  const displayed = useRef<CompileResult | null>(null);
+  const lastTarget = useRef<string | null>(null);
+  const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showResult = useCallback((next: CompileResult) => {
+    const previous = displayed.current;
+    if (
+      previous?.runId === next.runId ||
+      (previous && previous.startedAt > next.startedAt)
+    )
+      return;
+    displayed.current = next;
     setResult(next);
-    if (next.hasPdf) setPdfRun(next.runId);
+    if (next.hasPdf) {
+      setPdf(next);
+      setHighlight(null);
+    }
   }, []);
 
   useEffect(() => {
-    if (latest.data && !requested.current) showResult(latest.data);
+    if (!latest.data || starting.current) return;
+    if (latest.data.runId === requested.current) {
+      requested.current = null;
+      setRunning(false);
+    }
+    if (!requested.current) showResult(latest.data);
   }, [latest.data, showResult]);
 
-  const compile = useCallback(async () => {
-    try {
+  const compile = useCallback(
+    async (target: string | null) => {
+      const sequence = ++compileSequence.current;
+      starting.current = sequence;
+      if (autoTimer.current) clearTimeout(autoTimer.current);
       setRunning(true);
-      await store.flush();
-      const started = await apiJson<CompileStarted>(
-        `/api/projects/${id}/compile`,
-        {
-          method: "POST",
-        },
-      );
-      requested.current = started.runId;
-    } catch (error) {
-      setRunning(false);
-      setNotice(`Cannot compile: ${errorMessage(error)}`);
-    }
-  }, [id, store]);
+      try {
+        await store.flush();
+        if (starting.current !== sequence) return;
+        const query = target ? `?${new URLSearchParams({ file: target })}` : "";
+        const started = await apiJson<CompileStarted>(
+          `/api/projects/${id}/compile${query}`,
+          { method: "POST" },
+        );
+        if (starting.current !== sequence) return;
+        lastTarget.current = target;
+        requested.current = started.runId;
+        // Fast runs can finish before the POST response arrives.
+        if (finished.current?.runId === started.runId) {
+          requested.current = null;
+          showResult(finished.current);
+          setRunning(false);
+        }
+      } catch (error) {
+        if (starting.current !== sequence) return;
+        setRunning(Boolean(requested.current));
+        setNotice(`Cannot compile: ${errorMessage(error)}`);
+      } finally {
+        if (starting.current === sequence) starting.current = null;
+      }
+    },
+    [id, store, showResult],
+  );
 
-  const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const compileTarget =
+    snapshot.active &&
+    snapshot.active !== project.mainFile &&
+    /\.(tex|ltx|latex)$/i.test(snapshot.active)
+      ? snapshot.active
+      : null;
+  const compileActive = () => void compile(compileTarget);
   onSaved.current = () => {
-    if (!autoCompile) return;
+    if (!autoCompile || starting.current) return;
     if (autoTimer.current) clearTimeout(autoTimer.current);
-    autoTimer.current = setTimeout(() => void compile(), AUTO_COMPILE_DELAY_MS);
+    autoTimer.current = setTimeout(
+      () => void compile(lastTarget.current),
+      AUTO_COMPILE_DELAY_MS,
+    );
   };
   useEffect(
     () => () => {
@@ -349,8 +399,6 @@ export default function Workspace({
   );
 
   // --- SyncTeX -----------------------------------------------------------------------
-  const [highlight, setHighlight] = useState<Highlight | null>(null);
-
   const syncToPdf = useCallback(async () => {
     const cursor = editor.current?.cursor();
     const path = store.getSnapshot().active;
@@ -565,7 +613,7 @@ export default function Workspace({
       const path = store.getSnapshot().active;
       if (path) void store.save(path);
     },
-    compile: () => void compile(),
+    compile: compileActive,
     syncToPdf: () => void syncToPdf(),
     suggest: {
       fetch: (request, signal, onText) =>
@@ -599,12 +647,18 @@ export default function Workspace({
         if (event.runId === requested.current) setRunning(true);
         break;
       case "compileFinished": {
+        finished.current = event.result;
         const mine = event.result.runId === requested.current;
         if (mine) {
           requested.current = null;
           setRunning(false);
         }
-        if (mine || event.result.status !== "cancelled")
+        if (
+          mine ||
+          (!starting.current &&
+            !requested.current &&
+            event.result.status !== "cancelled")
+        )
           showResult(event.result);
         break;
       }
@@ -880,8 +934,8 @@ export default function Workspace({
         <CompileStatus running={running} result={result} counts={counts} />
         <Button
           variant="primary"
-          onClick={() => void compile()}
-          title="Compile (Ctrl+Enter)"
+          onClick={compileActive}
+          title={`Compile ${basename(compileTarget ?? project.mainFile)} (Ctrl+Enter)`}
         >
           {running ? (
             <LoaderCircle className="size-4 animate-spin" />
@@ -1100,7 +1154,9 @@ export default function Workspace({
         <Panel id="pdf" defaultSize="40" minSize="15">
           <PdfViewer
             url={pdfUrl}
-            downloadName={`${project.name}.pdf`}
+            documentKey={pdf?.target ?? project.mainFile}
+            sourcePath={pdf?.target}
+            downloadName={`${pdf?.target ? basename(pdf.target).replace(/\.[^.]+$/, "") : project.name}.pdf`}
             highlight={highlight}
             onInverseSearch={(page, x, y) => void inverseSearch(page, x, y)}
             onCapture={(capture) => void captureToChat(capture)}
@@ -1117,7 +1173,7 @@ export default function Workspace({
                 onOpenFile={(path) => void store.open(path)}
                 onNotice={setNotice}
                 onRestored={() => {
-                  if (autoCompile) void compile();
+                  if (autoCompile) void compile(null);
                 }}
               />
             </Panel>
@@ -1139,7 +1195,7 @@ export default function Workspace({
                 imageProblem={imageProblem}
                 compileResult={result}
                 compiling={running}
-                onCompile={() => void compile()}
+                onCompile={() => void compile(result?.target ?? null)}
                 onOpenFile={(path) => void store.open(path)}
               />
             </Panel>

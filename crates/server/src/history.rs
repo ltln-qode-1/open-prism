@@ -328,7 +328,7 @@ pub async fn after_compile(
     result: &CompileResult,
     author: Option<&str>,
 ) {
-    if result.status != CompileStatus::Success {
+    if result.status != CompileStatus::Success || result.target.is_some() {
         return;
     }
     match latest_of_kind(state, project_id, SnapshotKind::Compiled).await {

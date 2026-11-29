@@ -36,6 +36,10 @@ const RUNS_KEPT: i64 = 5;
 #[ts(export)]
 pub struct CompileResult {
     pub run_id: String,
+    /// Project-relative file for a preview. Absent for full project builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target: Option<String>,
     pub status: CompileStatus,
     pub program: Option<Program>,
     pub runtime: Option<RuntimeKind>,
@@ -101,8 +105,10 @@ impl Compiler {
         state: &AppState,
         project: &Project,
         author: Option<&str>,
+        target: Option<RelPath>,
     ) -> Result<String, ApiError> {
         let main_file = RelPath::parse(&project.main_file)?;
+        let target = target.filter(|file| *file != main_file);
         let run_id = Uuid::now_v7().to_string();
         let cancel = CancellationToken::new();
         let busy = {
@@ -136,16 +142,21 @@ impl Compiler {
             // Wait for the previous run, which was just cancelled, to release the build dir.
             let _busy = busy.lock().await;
             let started_at = now_ms();
-            let result = if cancel.is_cancelled() {
+            let mut result = if cancel.is_cancelled() {
                 cancelled_result(&id, started_at)
             } else {
                 state.events.publish(
                     &project_id,
                     ProjectEvent::CompileStarted { run_id: id.clone() },
                 );
-                let outcome = compile::compile(&job, &state.compiler.engines, &cancel).await;
+                let engines = &state.compiler.engines;
+                let outcome = match &target {
+                    Some(file) => compile::compile_preview(&job, file, engines, &cancel).await,
+                    None => compile::compile(&job, engines, &cancel).await,
+                };
                 to_result(&id, started_at, &job, outcome)
             };
+            result.target = target.map(|file| file.to_string());
             if let Err(err) = save(&state, &project_id, &result).await {
                 tracing::error!(%err, project = %project_id, "cannot save compile result");
             }
@@ -188,6 +199,7 @@ pub async fn compile_dir(
 fn cancelled_result(run_id: &str, started_at: i64) -> CompileResult {
     CompileResult {
         run_id: run_id.to_owned(),
+        target: None,
         status: CompileStatus::Cancelled,
         program: None,
         runtime: None,
@@ -223,6 +235,7 @@ fn to_result(
     });
     CompileResult {
         run_id: run_id.to_owned(),
+        target: None,
         status,
         program: outcome.program,
         runtime: outcome.runtime,

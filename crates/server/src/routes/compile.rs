@@ -9,6 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use openprism_core::compile::{CONSOLE_FILE, LOG_FILE, PDF_FILE, SYNCTEX_FILE};
+use openprism_core::paths::{RelPath, resolve};
 use openprism_core::pdf_pages::{
     MAX_PDF_BYTES, PdfPages, PdfPagesError, describe_pages, parse_pages,
 };
@@ -36,14 +37,36 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{id}/events", get(events))
 }
 
+#[derive(Debug, Deserialize)]
+struct CompileQuery {
+    file: Option<String>,
+}
+
 async fn start(
     State(state): State<AppState>,
     ProjectAccess { id, principal, .. }: ProjectAccess,
+    Query(query): Query<CompileQuery>,
 ) -> Result<(StatusCode, Json<CompileStarted>), ApiError> {
     let project = projects::get(&state, &id).await?;
+    let target = query.file.as_deref().map(RelPath::parse).transpose()?;
+    if let Some(file) = &target {
+        let extension = file.extension().map(str::to_ascii_lowercase);
+        if !matches!(extension.as_deref(), Some("tex" | "ltx" | "latex")) {
+            return Err(ApiError::bad_request("select a LaTeX document to compile"));
+        }
+        let resolved = resolve(&state.paths.project_dir(&id), file)?;
+        match tokio::fs::metadata(resolved).await {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err(ApiError::bad_request("the compile target must be a file")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ApiError::not_found("no such LaTeX file"));
+            }
+            Err(err) => return Err(ApiError::internal(err)),
+        }
+    }
     let run_id = state
         .compiler
-        .start(&state, &project, principal.user_id())?;
+        .start(&state, &project, principal.user_id(), target)?;
     projects::touch(&state, &id).await?;
     Ok((StatusCode::ACCEPTED, Json(CompileStarted { run_id })))
 }
@@ -118,7 +141,10 @@ async fn pages(
     Query(query): Query<PagesQuery>,
 ) -> Result<Response, ApiError> {
     let project = projects::get(&state, &id).await?;
-    compiler::load(&state, &id, &run_id).await?;
+    let run = compiler::load(&state, &id, &run_id).await?;
+    let name = run.target.as_deref().map_or(project.name, |target| {
+        RelPath::parse(target).map_or_else(|_| target.to_owned(), |p| p.file_stem().to_owned())
+    });
     let path = state.paths.run_dir(&id, &run_id).join(PDF_FILE);
     let size = match tokio::fs::metadata(&path).await {
         Ok(metadata) => metadata.len(),
@@ -163,7 +189,7 @@ async fn pages(
             (header::CONTENT_LENGTH, pdf.len().to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                content_disposition(&format!("{} (pages {label}).pdf", project.name)),
+                content_disposition(&format!("{name} (pages {label}).pdf")),
             ),
             (
                 header::CACHE_CONTROL,
