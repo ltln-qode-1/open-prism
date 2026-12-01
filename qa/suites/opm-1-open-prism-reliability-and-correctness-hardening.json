@@ -262,8 +262,12 @@
           "op": "assert",
           "intent": "the question is shown in the conversation",
           "expected": {
-            "kind": "text_present",
-            "text": "Is main.tex empty? {{run_id}}"
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Is main.tex empty? {{run_id}}",
+              "nth": 0
+            }
           }
         },
         {
@@ -299,8 +303,12 @@
           "op": "assert",
           "intent": "the follow-up question is shown: the chat still works",
           "expected": {
-            "kind": "text_present",
-            "text": "And is it still empty? {{run_id}}"
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "And is it still empty? {{run_id}}",
+              "nth": 0
+            }
           }
         },
         {

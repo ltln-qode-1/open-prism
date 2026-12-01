@@ -21,10 +21,19 @@ services:
       OPENPRISM_TRUST_HOST_HEADER: "true"
       OPENPRISM_PUBLIC_URL: http://localhost:${PORT:-3737}
       OPENPRISM_INSECURE_HTTP: "true"
+      FAKE_LLM_PORT: "8080"
+    # The scripted model also runs inside this container, on loopback, so a provider pointed at
+    # http://127.0.0.1:8080/<route>/v1 never depends on service DNS between containers.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - /opt/open-prism/node/bin/node /stub/fake-llm.js & exec /opt/open-prism/open-prism "$$@"
+      - open-prism
     ports:
       - "${PORT:-3737}:${PORT:-3737}"
     volumes:
       - open-prism-fleet-data:/data
+      - ./qa/stubs/fake-llm.js:/stub/fake-llm.js:ro
     depends_on:
       - fake-llm
 
