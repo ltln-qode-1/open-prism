@@ -1,0 +1,604 @@
+{
+  "schema_version": "1.1.0",
+  "run_id": "opm-1-open-prism-reliability-and-correctness-hardening",
+  "config": {
+    "base_url": "http://localhost:3737",
+    "stubs": [
+      {
+        "name": "llm",
+        "env": "QA_LLM_STUB_URL",
+        "routes": "llm.json"
+      }
+    ],
+    "parallelism": 1,
+    "video": "fail",
+    "default_timeout_ms": 15000
+  },
+  "namespace": {
+    "run_id": "opm-1-open-prism-reliability-and-correctness-hardening",
+    "email": "qa+opm-1@example.com",
+    "tag": "QA RUN opm-1"
+  },
+  "scenarios": [
+    {
+      "name": "Asking about an empty file keeps the chat working and the assistant says it is empty",
+      "tags": [
+        "ai-chat",
+        "happy-path"
+      ],
+      "session": true,
+      "setup": [
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "read the stubbed LLM upstream's base URL",
+          "script": "llm_url.sh",
+          "capture": {
+            "llm_url": "$.url"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "register the stub as an AI provider",
+          "method": "POST",
+          "api_path": "/api/settings/providers",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "name": "QA {{run_id}} empty",
+            "kind": "openai-compatible",
+            "baseUrl": "{{llm_url}}/empty/v1",
+            "apiKey": "test-key"
+          },
+          "capture": {
+            "provider_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "make it the chat model",
+          "method": "PUT",
+          "api_path": "/api/settings/roles",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "agent": {
+              "providerId": "{{provider_id}}",
+              "model": "qa-model"
+            },
+            "fast": null
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a blank project we own",
+          "method": "POST",
+          "api_path": "/api/projects",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "name": "QA RUN {run_id} empty",
+            "template": "blank"
+          },
+          "capture": {
+            "project_id": "$.id"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the project workspace, signed in by QA_LOGIN_CMD",
+          "url": "/project/{{project_id}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the assistant panel is on screen",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "complementary",
+              "name": "Assistant"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the question",
+          "target": {
+            "by": "placeholder",
+            "name": "Ask or describe a change"
+          },
+          "value": "Is main.tex empty? {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "send it",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the question is shown in the conversation",
+          "expected": {
+            "kind": "text_present",
+            "text": "Is main.tex empty? {{run_id}}"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the assistant's reply appears and the input is usable again",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "The file is empty."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "the model was asked with our question",
+          "script": "stub_calls.sh",
+          "args": [
+            "llm",
+            "POST",
+            "/empty/v1/chat/completions",
+            "1",
+            "Is main.tex empty? {{run_id}}"
+          ]
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the question",
+          "target": {
+            "by": "placeholder",
+            "name": "Ask or describe a change"
+          },
+          "value": "And is it still empty? {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "send it",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the follow-up question is shown: the chat still works",
+          "expected": {
+            "kind": "text_present",
+            "text": "And is it still empty? {{run_id}}"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "the follow-up reached the model too",
+          "script": "stub_calls.sh",
+          "args": [
+            "llm",
+            "POST",
+            "/empty/v1/chat/completions",
+            "1",
+            "And is it still empty? {{run_id}}"
+          ]
+        }
+      ],
+      "teardown": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "delete the project",
+          "method": "DELETE",
+          "api_path": "/api/projects/{{project_id}}",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "status": 204
+        }
+      ]
+    },
+    {
+      "name": "Accepting an AI-proposed edit applies it and the assistant is told",
+      "tags": [
+        "ai-chat",
+        "happy-path"
+      ],
+      "session": true,
+      "setup": [
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "read the stubbed LLM upstream's base URL",
+          "script": "llm_url.sh",
+          "capture": {
+            "llm_url": "$.url"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "register the stub as an AI provider",
+          "method": "POST",
+          "api_path": "/api/settings/providers",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "name": "QA {{run_id}} edit",
+            "kind": "openai-compatible",
+            "baseUrl": "{{llm_url}}/edit/v1",
+            "apiKey": "test-key"
+          },
+          "capture": {
+            "provider_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "make it the chat model",
+          "method": "PUT",
+          "api_path": "/api/settings/roles",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "agent": {
+              "providerId": "{{provider_id}}",
+              "model": "qa-model"
+            },
+            "fast": null
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a blank project we own",
+          "method": "POST",
+          "api_path": "/api/projects",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "name": "QA RUN {run_id} edit",
+            "template": "blank"
+          },
+          "capture": {
+            "project_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a file to edit",
+          "method": "PUT",
+          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "qa": "original"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the project workspace, signed in by QA_LOGIN_CMD",
+          "url": "/project/{{project_id}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the assistant panel is on screen",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "complementary",
+              "name": "Assistant"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the question",
+          "target": {
+            "by": "placeholder",
+            "name": "Ask or describe a change"
+          },
+          "value": "Change original to edited in qa-edit.json {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "send it",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the proposed edit is shown for review",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Proposed edits"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "decide on the edit",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Apply selected"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "the model saw the decision on its next call",
+          "script": "stub_calls.sh",
+          "args": [
+            "llm",
+            "POST",
+            "/edit/v1/chat/completions",
+            "2",
+            "The user accepted the edit to qa-edit.json"
+          ]
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the file back",
+          "method": "GET",
+          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "capture": {
+            "qa": "$.qa"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the file holds the edit",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "qa",
+            "value": "edited"
+          }
+        }
+      ],
+      "teardown": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "delete the project",
+          "method": "DELETE",
+          "api_path": "/api/projects/{{project_id}}",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "status": 204
+        }
+      ]
+    },
+    {
+      "name": "Rejecting an AI-proposed edit leaves the file and the assistant is told",
+      "tags": [
+        "ai-chat",
+        "happy-path"
+      ],
+      "session": true,
+      "setup": [
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "read the stubbed LLM upstream's base URL",
+          "script": "llm_url.sh",
+          "capture": {
+            "llm_url": "$.url"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "register the stub as an AI provider",
+          "method": "POST",
+          "api_path": "/api/settings/providers",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "name": "QA {{run_id}} edit",
+            "kind": "openai-compatible",
+            "baseUrl": "{{llm_url}}/edit/v1",
+            "apiKey": "test-key"
+          },
+          "capture": {
+            "provider_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "make it the chat model",
+          "method": "PUT",
+          "api_path": "/api/settings/roles",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "agent": {
+              "providerId": "{{provider_id}}",
+              "model": "qa-model"
+            },
+            "fast": null
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "create a blank project we own",
+          "method": "POST",
+          "api_path": "/api/projects",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "name": "QA RUN {run_id} edit",
+            "template": "blank"
+          },
+          "capture": {
+            "project_id": "$.id"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "add a file to edit",
+          "method": "PUT",
+          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "body": {
+            "qa": "original"
+          }
+        }
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "open the project workspace, signed in by QA_LOGIN_CMD",
+          "url": "/project/{{project_id}}"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the assistant panel is on screen",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "complementary",
+              "name": "Assistant"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "type the question",
+          "target": {
+            "by": "placeholder",
+            "name": "Ask or describe a change"
+          },
+          "value": "Change original to edited in qa-edit.json {{run_id}}"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "send it",
+          "key": "Enter"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the proposed edit is shown for review",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Proposed edits"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "decide on the edit",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Reject all"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "shell",
+          "intent": "the model saw the decision on its next call",
+          "script": "stub_calls.sh",
+          "args": [
+            "llm",
+            "POST",
+            "/edit/v1/chat/completions",
+            "2",
+            "The user rejected the edit to qa-edit.json"
+          ]
+        },
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "read the file back",
+          "method": "GET",
+          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "capture": {
+            "qa": "$.qa"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the file is unchanged",
+          "expected": {
+            "kind": "capture_equals",
+            "capture_name": "qa",
+            "value": "original"
+          }
+        }
+      ],
+      "teardown": [
+        {
+          "kind": "action",
+          "op": "api",
+          "intent": "delete the project",
+          "method": "DELETE",
+          "api_path": "/api/projects/{{project_id}}",
+          "headers": {
+            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
+          },
+          "status": 204
+        }
+      ]
+    }
+  ]
+}

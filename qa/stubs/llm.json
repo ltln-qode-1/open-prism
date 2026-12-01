@@ -1,0 +1,20 @@
+[
+  {
+    "method": "POST",
+    "path": "/empty/v1/chat/completions",
+    "status": 200,
+    "headers": {
+      "content-type": "text/event-stream"
+    },
+    "body": "data: {\"id\": \"qa-1\", \"object\": \"chat.completion.chunk\", \"model\": \"qa-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"The file is empty.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"qa-1\", \"object\": \"chat.completion.chunk\", \"model\": \"qa-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: [DONE]\n\n"
+  },
+  {
+    "method": "POST",
+    "path": "/edit/v1/chat/completions",
+    "status": 200,
+    "headers": {
+      "content-type": "text/event-stream"
+    },
+    "body": "data: {\"id\": \"qa-1\", \"object\": \"chat.completion.chunk\", \"model\": \"qa-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"tool_calls\": [{\"index\": 0, \"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"propose_edit\", \"arguments\": \"{\\\"path\\\": \\\"qa-edit.json\\\", \\\"summary\\\": \\\"Change original to edited\\\", \\\"edits\\\": [{\\\"old\\\": \\\"original\\\", \\\"new\\\": \\\"edited\\\"}]}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"qa-1\", \"object\": \"chat.completion.chunk\", \"model\": \"qa-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+  }
+]
