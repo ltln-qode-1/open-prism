@@ -195,11 +195,14 @@ fn read_file(ctx: &ToolContext, args: ReadArgs) -> Result<String, String> {
     let text = read_text(&full, &rel)?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let total = lines.len();
+    if total == 0 {
+        return Ok(format!("[{rel}] (the file is empty)"));
+    }
     let start = args.start_line.unwrap_or(1).max(1);
-    if start > total.max(1) {
+    if start > total {
         return Err(format!("`{rel}` has only {total} lines"));
     }
-    let wanted_end = args.end_line.unwrap_or(total).clamp(start, total.max(1));
+    let wanted_end = args.end_line.unwrap_or(total).clamp(start, total);
     let mut out = String::new();
     let mut end = start - 1;
     for line in &lines[start - 1..wanted_end] {
@@ -248,11 +251,14 @@ fn search(ctx: &ToolContext, args: SearchArgs) -> Result<String, String> {
     }
     let mut out = String::new();
     let mut hits = 0;
+    let mut skipped = 0;
     'files: for path in text_files(ctx)? {
         let Ok((rel, full)) = project_path(ctx, &path) else {
+            skipped += 1;
             continue;
         };
         let Ok(text) = read_text(&full, &rel) else {
+            skipped += 1;
             continue;
         };
         for (number, line) in text.lines().enumerate() {
@@ -267,9 +273,42 @@ fn search(ctx: &ToolContext, args: SearchArgs) -> Result<String, String> {
         }
     }
     if out.is_empty() {
-        out = format!("no match for `{}`", args.query);
+        out = format!("no match for `{}`\n", args.query);
     }
+    push_skipped(&mut out, skipped);
     Ok(out)
+}
+
+fn push_skipped(out: &mut String, skipped: usize) {
+    if skipped > 0 {
+        out.push_str(&format!(
+            "(skipped {skipped} files that are unreadable or not text)\n"
+        ));
+    }
+}
+
+/// The line without its LaTeX comment; an escaped `\%` does not start one.
+fn strip_comment(line: &str) -> &str {
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '\\' => escaped = !escaped,
+            '%' if !escaped => return &line[..i],
+            _ => escaped = false,
+        }
+    }
+    line
+}
+
+/// Whether `marker` appears in `code` as a whole command, not as the start of a longer one
+/// (`\section` in `\sectionmark`).
+fn has_marker(code: &str, marker: &str) -> bool {
+    let command = marker.ends_with(|c: char| c.is_ascii_alphabetic());
+    code.match_indices(marker).any(|(at, _)| {
+        !command
+            || !code[at + marker.len()..]
+                .starts_with(|c: char| c.is_ascii_alphabetic())
+    })
 }
 
 const STRUCTURE: [&str; 13] = [
@@ -292,6 +331,7 @@ const STRUCTURE: [&str; 13] = [
 pub fn outline_text(ctx: &ToolContext) -> Result<String, String> {
     let mut out = String::new();
     let mut lines_out = 0;
+    let mut skipped = 0;
     let mut paths: Vec<String> = text_files(ctx)?
         .into_iter()
         .filter(|path| path.ends_with(".tex"))
@@ -300,18 +340,21 @@ pub fn outline_text(ctx: &ToolContext) -> Result<String, String> {
     paths.sort_by_key(|path| (path != &ctx.main_file, path.clone()));
     for path in paths {
         let Ok((rel, full)) = project_path(ctx, &path) else {
+            skipped += 1;
             continue;
         };
         let Ok(text) = read_text(&full, &rel) else {
+            skipped += 1;
             continue;
         };
         for (number, line) in text.lines().enumerate() {
-            let code = line.split('%').next().unwrap_or("").trim();
-            if STRUCTURE.iter().any(|marker| code.contains(marker)) {
+            let code = strip_comment(line).trim();
+            if STRUCTURE.iter().any(|marker| has_marker(code, marker)) {
                 out.push_str(&format!("{rel}:{}: {code}\n", number + 1));
                 lines_out += 1;
                 if lines_out >= MAX_OUTLINE_LINES {
                     out.push_str("… outline truncated\n");
+                    push_skipped(&mut out, skipped);
                     return Ok(out);
                 }
             }
@@ -320,6 +363,7 @@ pub fn outline_text(ctx: &ToolContext) -> Result<String, String> {
     if out.is_empty() {
         out.push_str("(no sections found)\n");
     }
+    push_skipped(&mut out, skipped);
     Ok(out)
 }
 
@@ -452,6 +496,43 @@ mod tests {
             ToolOutcome::Err(text) => text,
             other => panic!("expected an error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn empty_file_reads_as_a_message_and_past_the_end_errors() {
+        let (_dir, ctx) = project();
+        std::fs::write(ctx.project_root.join("empty.tex"), "").unwrap();
+        assert!(ok(run("read_file", &json!({"path": "empty.tex"}), &ctx)).contains("empty"));
+        assert!(
+            err(run(
+                "read_file",
+                &json!({"path": "main.tex", "start_line": 99}),
+                &ctx
+            ))
+            .contains("only")
+        );
+    }
+
+    #[test]
+    fn outline_matches_whole_commands_and_escaped_percent() {
+        let (_dir, ctx) = project();
+        std::fs::write(
+            ctx.project_root.join("chapters/one.tex"),
+            "\\sectionmark{X}\n\\labelformat{a}{b}\n50\\% \\section{A}\n\\section{B} % \\section{C}\n",
+        )
+        .unwrap();
+        let out = outline_text(&ctx).unwrap();
+        assert!(!out.contains("sectionmark") && !out.contains("labelformat"));
+        assert!(out.contains("\\section{A}") && out.contains("\\section{B}"));
+        assert!(!out.contains("{C}"));
+    }
+
+    #[test]
+    fn search_and_outline_report_skipped_files() {
+        let (_dir, ctx) = project();
+        std::fs::write(ctx.project_root.join("bin.tex"), [0xffu8, 0xfe, 0, 1]).unwrap();
+        assert!(ok(run("search", &json!({"query": "Intro"}), &ctx)).contains("skipped 1 files"));
+        assert!(outline_text(&ctx).unwrap().contains("skipped 1 files"));
     }
 
     #[test]

@@ -145,6 +145,13 @@ impl PatchDecision {
         let rejected: Vec<usize> = (0..total)
             .filter(|&i| !self.accepted.get(i).copied().unwrap_or(false))
             .collect();
+        // A hunk can be both rejected and failed; list it once.
+        let mut not_applied: Vec<usize> = rejected
+            .into_iter()
+            .chain(self.failed.iter().copied())
+            .collect();
+        not_applied.sort_unstable();
+        not_applied.dedup();
         let mut text = match self.status() {
             PatchStatus::Accepted => format!(
                 "The user accepted the edit to {} and it is now applied.",
@@ -164,19 +171,19 @@ impl PatchDecision {
                 } else {
                     list(accepted)
                 },
-                list(
-                    rejected
-                        .into_iter()
-                        .chain(self.failed.iter().copied())
-                        .collect()
-                ),
+                list(not_applied),
             ),
         };
         if !self.failed.is_empty() {
             text.push_str(&format!(
                 " Changes {} could not be applied because the text changed in the meantime; \
                  read the file again before proposing them again.",
-                list(self.failed.clone())
+                list({
+                    let mut failed = self.failed.clone();
+                    failed.sort_unstable();
+                    failed.dedup();
+                    failed
+                })
             ));
         }
         if let Some(note) = self.note.as_deref().filter(|n| !n.trim().is_empty()) {
@@ -269,7 +276,8 @@ pub async fn run_turn(
     };
 
     for _ in 0..turn.max_steps.max(1) {
-        let mut messages = turn.history.clone();
+        let mut messages = Vec::with_capacity(turn.history.len() + result.messages.len());
+        messages.extend(turn.history.iter().cloned());
         messages.extend(result.messages.iter().cloned());
         if turn.mode == EditMode::SearchReplace {
             remind_format(&mut messages);
@@ -415,7 +423,8 @@ pub async fn run_turn(
                     return result.finish(DoneStatus::Complete);
                 }
                 let mut pending = Vec::with_capacity(calls.len());
-                for call in calls {
+                let mut calls = calls.into_iter();
+                while let Some(call) = calls.next() {
                     let AssistantPart::ToolCall {
                         id,
                         name,
@@ -425,6 +434,27 @@ pub async fn run_turn(
                     else {
                         continue;
                     };
+                    // A stop between tool calls: answer the rest without running them, so the
+                    // stored conversation keeps a result for every call.
+                    if cancel.is_cancelled() {
+                        let mut results: Vec<ToolResult> = pending
+                            .into_iter()
+                            .map(|p| match p {
+                                PendingResult::Done(result) => result,
+                                PendingResult::AwaitingPatch { call_id, name, .. } => {
+                                    cancelled_result(call_id, name)
+                                }
+                            })
+                            .collect();
+                        results.push(cancelled_result(id, name));
+                        for rest in calls {
+                            if let AssistantPart::ToolCall { id, name, .. } = rest {
+                                results.push(cancelled_result(id, name));
+                            }
+                        }
+                        result.messages.push(Message::Tool { results });
+                        return result.finish(DoneStatus::Cancelled);
+                    }
                     emit(
                         events,
                         ChatEvent::ToolCall {
@@ -495,6 +525,15 @@ pub async fn run_turn(
         }
     }
     result.finish(DoneStatus::MaxSteps)
+}
+
+fn cancelled_result(call_id: String, name: String) -> ToolResult {
+    ToolResult {
+        call_id,
+        name,
+        content: "The user stopped the turn before this tool ran.".into(),
+        is_error: true,
+    }
 }
 
 /// Small models forget instructions given only in the system prompt: repeat the edit format
@@ -872,5 +911,16 @@ mod tests {
         };
         assert_eq!(failed.status(), PatchStatus::Partial);
         assert!(failed.describe(&patch).contains("could not be applied"));
+
+        let both = PatchDecision {
+            patch_id: "p".into(),
+            accepted: vec![true, false],
+            failed: vec![1],
+            note: None,
+        };
+        let text = both.describe(&patch);
+        assert!(text.contains("changes 2 not applied"), "{text}");
+        assert!(text.contains("Changes 2 could not"), "{text}");
+        assert!(!text.contains("2, 2"), "{text}");
     }
 }

@@ -288,17 +288,20 @@ impl Model {
                 let chat = chat_request(*kind, &request);
                 let requested = request.reasoning.map(ReasoningLevel::to_genai);
                 let options = chat_options(*kind, &request, requested.clone());
-                let first = start(client, model, chat.clone(), &options).await;
+                // Only a call that asked for a reasoning level can be repeated with another one.
+                let retry = requested.is_some().then(|| chat.clone());
+                let first = start(client, model, chat, &options).await;
                 // A model that does not take the chosen reasoning level refuses the whole call;
                 // ask once more with a level it does take.
-                let Some(fallback) =
+                let (Some(fallback), Some(chat)) = (
                     first
                         .error()
                         .and_then(http_failure)
                         .and_then(|(status, body)| {
                             reasoning_fallback(requested.as_ref(), status, &body)
-                        })
-                else {
+                        }),
+                    retry,
+                ) else {
                     return first.into_events();
                 };
                 tracing::warn!(
