@@ -44,6 +44,10 @@ _ENV_RUNTIME="${FLEET_RUNTIME:-}"
 # shellcheck disable=SC1090
 . "$CONF"
 
+# fleet.conf's commands are written relative to the repo root, whichever directory the
+# lifecycle script was started from (they cd into bin/ to source this file).
+cd "$FLEET_ROOT"
+
 # --- runtime contract --------------------------------------------------------
 # Precedence for PORT: fleet-injected env > fleet.conf > 3000.
 export PORT="${_ENV_PORT:-${PORT:-3000}}"

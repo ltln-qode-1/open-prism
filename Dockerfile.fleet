@@ -1,0 +1,65 @@
+# Open Prism built entirely inside Docker, for the fleet deploy (fleet.conf, compose.fleet.yaml):
+# a host with only Docker can build it. The end-user flow keeps using Dockerfile, which unpacks a
+# release package built on the host; this file builds that same package in a stage and finishes
+# with the same runtime image (same layout under /opt/open-prism, same user, same entrypoint).
+#
+# The toolchains are pinned: Rust as in rust-toolchain.toml, Node as NODE_VERSION in
+# scripts/package-release.sh, pnpm as "packageManager" in web/package.json.
+ARG BASE=texlive/texlive:latest@sha256:c21636aa13e86716d15dab4e352356cb0d34f9365d6091db066e5df71041d67b
+
+# What `just build-web` makes: the standalone Next.js server with its public and static files.
+FROM node:22.23.5-bookworm-slim AS web
+RUN corepack enable
+WORKDIR /src/web
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build \
+    && cp -r public .next/standalone/ \
+    && cp -r .next/static .next/standalone/.next/
+
+# What `cargo build --release -p openprism-server` makes, packaged by scripts/package-release.sh.
+FROM rust:1.98-bookworm AS package
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY rust-toolchain.toml Cargo.toml Cargo.lock clippy.toml rustfmt.toml deny.toml ./
+COPY .cargo .cargo
+COPY crates crates
+RUN cargo build --release -p openprism-server
+COPY LICENSE NOTICE ./
+COPY packaging packaging
+COPY scripts scripts
+COPY --from=web /src/web/.next/standalone web/.next/standalone
+RUN set -eux; \
+    case "$(uname -m)" in x86_64) arch=x64 ;; *) arch=arm64 ;; esac; \
+    id=$(cargo pkgid -p openprism-server); version=${id##*[@#]}; \
+    scripts/package-release.sh "$version" "$arch" /tmp/dist; \
+    mkdir -p /tmp/package; \
+    tar -xzf /tmp/dist/open-prism-*.tar.gz -C /tmp/package; \
+    mv /tmp/package/open-prism-* /opt/open-prism
+
+FROM ${BASE}
+ARG VERSION
+LABEL org.opencontainers.image.title="Open Prism" \
+      org.opencontainers.image.description="LaTeX editor with AI assistance that works with any LLM provider" \
+      org.opencontainers.image.source="https://github.com/nttung245/open-prism" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}"
+
+# The app runs as the image's own user `texlive` (uid 1000), not root; data lives in /data.
+RUN install -d -o texlive -g texlive -m 700 /data
+COPY --from=package /opt/open-prism /opt/open-prism
+
+ENV PATH=/opt/open-prism:$PATH \
+    OPENPRISM_DATA_DIR=/data \
+    OPENPRISM_TEX_IMAGE=none \
+    OPENPRISM_NO_BROWSER=1 \
+    OPENPRISM_WEB_HOST=0.0.0.0
+USER texlive
+WORKDIR /home/texlive
+EXPOSE 3737
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD ["/opt/open-prism/node/bin/node", "-e", "fetch(`http://127.0.0.1:${process.env.OPENPRISM_WEB_PORT || 3737}/api/health`).then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+ENTRYPOINT ["/opt/open-prism/open-prism"]
