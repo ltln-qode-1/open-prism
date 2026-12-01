@@ -36,67 +36,192 @@
           "capture": {
             "llm_url": "$.url"
           }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "register the stub as an AI provider",
-          "method": "POST",
-          "api_path": "/api/settings/providers",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "name": "QA {{run_id}} empty",
-            "kind": "openai-compatible",
-            "baseUrl": "{{llm_url}}/empty/v1",
-            "apiKey": "test-key"
-          },
-          "capture": {
-            "provider_id": "$.id"
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "make it the chat model",
-          "method": "PUT",
-          "api_path": "/api/settings/roles",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "agent": {
-              "providerId": "{{provider_id}}",
-              "model": "qa-model"
-            },
-            "fast": null
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "create a blank project we own",
-          "method": "POST",
-          "api_path": "/api/projects",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "name": "QA RUN {run_id} empty",
-            "template": "blank"
-          },
-          "capture": {
-            "project_id": "$.id"
-          }
         }
       ],
       "steps": [
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the project workspace, signed in by QA_LOGIN_CMD",
-          "url": "/project/{{project_id}}"
+          "intent": "open the AI settings, signed in by QA_LOGIN_CMD",
+          "url": "/settings"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the settings page is open",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Settings"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the OpenAI-compatible provider type",
+          "target": {
+            "by": "label",
+            "name": "Type"
+          },
+          "value": "openai-compatible"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "name the provider after this run",
+          "target": {
+            "by": "label",
+            "name": "Name",
+            "exact": true
+          },
+          "value": "QA {{run_id}} empty"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "point it at the stubbed model upstream",
+          "target": {
+            "by": "label",
+            "name": "Base URL (required)",
+            "exact": true
+          },
+          "value": "{{llm_url}}/empty/v1"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "give it a key",
+          "target": {
+            "by": "label",
+            "name": "API key"
+          },
+          "value": "test-key"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "add the provider",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Add provider"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose it as the agent provider",
+          "target": {
+            "by": "label",
+            "name": "Provider",
+            "nth": 0
+          },
+          "value": "QA {{run_id}} empty"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "choose the stub's model",
+          "target": {
+            "by": "label",
+            "name": "Model",
+            "exact": true,
+            "nth": 0
+          },
+          "value": "qa-model"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the models",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Save models"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the model choice is saved",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Saved."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "go to the project list",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "name the project after this run",
+          "target": {
+            "by": "label",
+            "name": "New project name"
+          },
+          "value": "QA RUN {{run_id}} empty"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "create the project",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Create",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new project's workspace opens",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/project/"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "focus the editor on main.tex",
+          "target": {
+            "by": "text",
+            "name": "Start writing here.",
+            "nth": 0
+          }
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "select the whole file",
+          "key": "Control+A"
+        },
+        {
+          "kind": "action",
+          "op": "press",
+          "intent": "delete it, so the file is empty",
+          "key": "Delete"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the assistant",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Show the assistant"
+          }
         },
         {
           "kind": "assert",
@@ -106,7 +231,7 @@
             "kind": "visible",
             "target": {
               "by": "role",
-              "role": "complementary",
+              "role": "region",
               "name": "Assistant"
             }
           }
@@ -139,7 +264,7 @@
         {
           "kind": "assert",
           "op": "assert",
-          "intent": "the assistant's reply appears and the input is usable again",
+          "intent": "the assistant's reply appears",
           "expected": {
             "kind": "visible",
             "target": {
@@ -164,7 +289,7 @@
         {
           "kind": "action",
           "op": "fill",
-          "intent": "type the question",
+          "intent": "type the follow-up",
           "target": {
             "by": "placeholder",
             "name": "Ask or describe a change"
@@ -199,19 +324,6 @@
             "And is it still empty? {{run_id}}"
           ]
         }
-      ],
-      "teardown": [
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "delete the project",
-          "method": "DELETE",
-          "api_path": "/api/projects/{{project_id}}",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "status": 204
-        }
       ]
     },
     {
@@ -230,80 +342,170 @@
           "capture": {
             "llm_url": "$.url"
           }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "register the stub as an AI provider",
-          "method": "POST",
-          "api_path": "/api/settings/providers",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "name": "QA {{run_id}} edit",
-            "kind": "openai-compatible",
-            "baseUrl": "{{llm_url}}/edit/v1",
-            "apiKey": "test-key"
-          },
-          "capture": {
-            "provider_id": "$.id"
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "make it the chat model",
-          "method": "PUT",
-          "api_path": "/api/settings/roles",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "agent": {
-              "providerId": "{{provider_id}}",
-              "model": "qa-model"
-            },
-            "fast": null
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "create a blank project we own",
-          "method": "POST",
-          "api_path": "/api/projects",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "name": "QA RUN {run_id} edit",
-            "template": "blank"
-          },
-          "capture": {
-            "project_id": "$.id"
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "add a file to edit",
-          "method": "PUT",
-          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "qa": "original"
-          }
         }
       ],
       "steps": [
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the project workspace, signed in by QA_LOGIN_CMD",
-          "url": "/project/{{project_id}}"
+          "intent": "open the AI settings, signed in by QA_LOGIN_CMD",
+          "url": "/settings"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the settings page is open",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Settings"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the OpenAI-compatible provider type",
+          "target": {
+            "by": "label",
+            "name": "Type"
+          },
+          "value": "openai-compatible"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "name the provider after this run",
+          "target": {
+            "by": "label",
+            "name": "Name",
+            "exact": true
+          },
+          "value": "QA {{run_id}} accept"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "point it at the stubbed model upstream",
+          "target": {
+            "by": "label",
+            "name": "Base URL (required)",
+            "exact": true
+          },
+          "value": "{{llm_url}}/accept/v1"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "give it a key",
+          "target": {
+            "by": "label",
+            "name": "API key"
+          },
+          "value": "test-key"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "add the provider",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Add provider"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose it as the agent provider",
+          "target": {
+            "by": "label",
+            "name": "Provider",
+            "nth": 0
+          },
+          "value": "QA {{run_id}} accept"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "choose the stub's model",
+          "target": {
+            "by": "label",
+            "name": "Model",
+            "exact": true,
+            "nth": 0
+          },
+          "value": "qa-model"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the models",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Save models"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the model choice is saved",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Saved."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "go to the project list",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "name the project after this run",
+          "target": {
+            "by": "label",
+            "name": "New project name"
+          },
+          "value": "QA RUN {{run_id}} accept"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "create the project",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Create",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new project's workspace opens",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/project/"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the assistant",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Show the assistant"
+          }
         },
         {
           "kind": "assert",
@@ -313,7 +515,7 @@
             "kind": "visible",
             "target": {
               "by": "role",
-              "role": "complementary",
+              "role": "region",
               "name": "Assistant"
             }
           }
@@ -321,12 +523,12 @@
         {
           "kind": "action",
           "op": "fill",
-          "intent": "type the question",
+          "intent": "ask for the change",
           "target": {
             "by": "placeholder",
             "name": "Ask or describe a change"
           },
-          "value": "Change original to edited in qa-edit.json {{run_id}}"
+          "value": "Change the first line to say it was edited {{run_id}}"
         },
         {
           "kind": "action",
@@ -364,22 +566,19 @@
           "args": [
             "llm",
             "POST",
-            "/edit/v1/chat/completions",
-            "2",
-            "The user accepted the edit to qa-edit.json"
+            "/accept/v1/chat/completions",
+            "1",
+            "The user accepted the edit to main.tex"
           ]
         },
         {
           "kind": "action",
-          "op": "api",
-          "intent": "read the file back",
-          "method": "GET",
-          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "capture": {
-            "qa": "$.qa"
+          "op": "click",
+          "intent": "close the assistant to see only the editor",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Hide the assistant"
           }
         },
         {
@@ -387,23 +586,13 @@
           "op": "assert",
           "intent": "the file holds the edit",
           "expected": {
-            "kind": "capture_equals",
-            "capture_name": "qa",
-            "value": "edited"
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Edited by the assistant.",
+              "nth": 0
+            }
           }
-        }
-      ],
-      "teardown": [
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "delete the project",
-          "method": "DELETE",
-          "api_path": "/api/projects/{{project_id}}",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "status": 204
         }
       ]
     },
@@ -423,80 +612,170 @@
           "capture": {
             "llm_url": "$.url"
           }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "register the stub as an AI provider",
-          "method": "POST",
-          "api_path": "/api/settings/providers",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "name": "QA {{run_id}} edit",
-            "kind": "openai-compatible",
-            "baseUrl": "{{llm_url}}/edit/v1",
-            "apiKey": "test-key"
-          },
-          "capture": {
-            "provider_id": "$.id"
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "make it the chat model",
-          "method": "PUT",
-          "api_path": "/api/settings/roles",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "agent": {
-              "providerId": "{{provider_id}}",
-              "model": "qa-model"
-            },
-            "fast": null
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "create a blank project we own",
-          "method": "POST",
-          "api_path": "/api/projects",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "name": "QA RUN {run_id} edit",
-            "template": "blank"
-          },
-          "capture": {
-            "project_id": "$.id"
-          }
-        },
-        {
-          "kind": "action",
-          "op": "api",
-          "intent": "add a file to edit",
-          "method": "PUT",
-          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "body": {
-            "qa": "original"
-          }
         }
       ],
       "steps": [
         {
           "kind": "action",
           "op": "navigate",
-          "intent": "open the project workspace, signed in by QA_LOGIN_CMD",
-          "url": "/project/{{project_id}}"
+          "intent": "open the AI settings, signed in by QA_LOGIN_CMD",
+          "url": "/settings"
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the settings page is open",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "role",
+              "role": "heading",
+              "name": "Settings"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose the OpenAI-compatible provider type",
+          "target": {
+            "by": "label",
+            "name": "Type"
+          },
+          "value": "openai-compatible"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "name the provider after this run",
+          "target": {
+            "by": "label",
+            "name": "Name",
+            "exact": true
+          },
+          "value": "QA {{run_id}} reject"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "point it at the stubbed model upstream",
+          "target": {
+            "by": "label",
+            "name": "Base URL (required)",
+            "exact": true
+          },
+          "value": "{{llm_url}}/reject/v1"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "give it a key",
+          "target": {
+            "by": "label",
+            "name": "API key"
+          },
+          "value": "test-key"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "add the provider",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Add provider"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "select",
+          "intent": "choose it as the agent provider",
+          "target": {
+            "by": "label",
+            "name": "Provider",
+            "nth": 0
+          },
+          "value": "QA {{run_id}} reject"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "choose the stub's model",
+          "target": {
+            "by": "label",
+            "name": "Model",
+            "exact": true,
+            "nth": 0
+          },
+          "value": "qa-model"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "save the models",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Save models"
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "precondition: the model choice is saved",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Saved."
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "op": "navigate",
+          "intent": "go to the project list",
+          "url": "/"
+        },
+        {
+          "kind": "action",
+          "op": "fill",
+          "intent": "name the project after this run",
+          "target": {
+            "by": "label",
+            "name": "New project name"
+          },
+          "value": "QA RUN {{run_id}} reject"
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "create the project",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Create",
+            "exact": true
+          }
+        },
+        {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the new project's workspace opens",
+          "expected": {
+            "kind": "url_contains",
+            "url": "/project/"
+          }
+        },
+        {
+          "kind": "action",
+          "op": "click",
+          "intent": "open the assistant",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Show the assistant"
+          }
         },
         {
           "kind": "assert",
@@ -506,7 +785,7 @@
             "kind": "visible",
             "target": {
               "by": "role",
-              "role": "complementary",
+              "role": "region",
               "name": "Assistant"
             }
           }
@@ -514,12 +793,12 @@
         {
           "kind": "action",
           "op": "fill",
-          "intent": "type the question",
+          "intent": "ask for the change",
           "target": {
             "by": "placeholder",
             "name": "Ask or describe a change"
           },
-          "value": "Change original to edited in qa-edit.json {{run_id}}"
+          "value": "Change the first line to say it was edited {{run_id}}"
         },
         {
           "kind": "action",
@@ -557,22 +836,19 @@
           "args": [
             "llm",
             "POST",
-            "/edit/v1/chat/completions",
-            "2",
-            "The user rejected the edit to qa-edit.json"
+            "/reject/v1/chat/completions",
+            "1",
+            "The user rejected the edit to main.tex"
           ]
         },
         {
           "kind": "action",
-          "op": "api",
-          "intent": "read the file back",
-          "method": "GET",
-          "api_path": "/api/projects/{{project_id}}/files/qa-edit.json",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "capture": {
-            "qa": "$.qa"
+          "op": "click",
+          "intent": "close the assistant to see only the editor",
+          "target": {
+            "by": "role",
+            "role": "button",
+            "name": "Hide the assistant"
           }
         },
         {
@@ -580,23 +856,25 @@
           "op": "assert",
           "intent": "the file is unchanged",
           "expected": {
-            "kind": "capture_equals",
-            "capture_name": "qa",
-            "value": "original"
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Start writing here.",
+              "nth": 0
+            }
           }
-        }
-      ],
-      "teardown": [
+        },
         {
-          "kind": "action",
-          "op": "api",
-          "intent": "delete the project",
-          "method": "DELETE",
-          "api_path": "/api/projects/{{project_id}}",
-          "headers": {
-            "Authorization": "Bearer {{secret:OPENPRISM_ACCESS_TOKEN}}"
-          },
-          "status": 204
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the proposed text did not land in the file",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "Edited by the assistant."
+            }
+          }
         }
       ]
     }
