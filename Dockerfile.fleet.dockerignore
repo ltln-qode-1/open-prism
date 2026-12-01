@@ -4,4 +4,7 @@ target
 node_modules
 web/node_modules
 web/.next
-qa
+qa/*
+!qa/stubs
+qa/stubs/*
+!qa/stubs/fake-llm.js
