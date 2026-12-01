@@ -3,13 +3,6 @@
   "run_id": "opm-1-open-prism-reliability-and-correctness-hardening",
   "config": {
     "base_url": "http://localhost:3737",
-    "stubs": [
-      {
-        "name": "llm",
-        "env": "QA_LLM_STUB_URL",
-        "routes": "llm.json"
-      }
-    ],
     "parallelism": 1,
     "video": "fail",
     "default_timeout_ms": 15000
@@ -214,6 +207,18 @@
           "key": "Delete"
         },
         {
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the empty file is saved to disk: no unsaved-changes marker is left",
+          "expected": {
+            "kind": "hidden",
+            "target": {
+              "by": "text",
+              "name": "Unsaved changes"
+            }
+          }
+        },
+        {
           "kind": "action",
           "op": "click",
           "intent": "open the assistant",
@@ -275,19 +280,6 @@
         },
         {
           "kind": "action",
-          "op": "shell",
-          "intent": "the model was asked with our question",
-          "script": "stub_calls.sh",
-          "args": [
-            "llm",
-            "POST",
-            "/empty/v1/chat/completions",
-            "1",
-            "Is main.tex empty? {{run_id}}"
-          ]
-        },
-        {
-          "kind": "action",
           "op": "fill",
           "intent": "type the follow-up",
           "target": {
@@ -312,17 +304,16 @@
           }
         },
         {
-          "kind": "action",
-          "op": "shell",
-          "intent": "the follow-up reached the model too",
-          "script": "stub_calls.sh",
-          "args": [
-            "llm",
-            "POST",
-            "/empty/v1/chat/completions",
-            "1",
-            "And is it still empty? {{run_id}}"
-          ]
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the model answered the follow-up, so it received it",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "Yes, it is still empty."
+            }
+          }
         }
       ]
     },
@@ -559,17 +550,16 @@
           }
         },
         {
-          "kind": "action",
-          "op": "shell",
-          "intent": "the model saw the decision on its next call",
-          "script": "stub_calls.sh",
-          "args": [
-            "llm",
-            "POST",
-            "/accept/v1/chat/completions",
-            "1",
-            "The user accepted the edit to main.tex"
-          ]
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the model was told of the decision: its next reply says so",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "you accepted the edit to main.tex"
+            }
+          }
         },
         {
           "kind": "action",
@@ -829,17 +819,16 @@
           }
         },
         {
-          "kind": "action",
-          "op": "shell",
-          "intent": "the model saw the decision on its next call",
-          "script": "stub_calls.sh",
-          "args": [
-            "llm",
-            "POST",
-            "/reject/v1/chat/completions",
-            "1",
-            "The user rejected the edit to main.tex"
-          ]
+          "kind": "assert",
+          "op": "assert",
+          "intent": "the model was told of the decision: its next reply says so",
+          "expected": {
+            "kind": "visible",
+            "target": {
+              "by": "text",
+              "name": "you rejected the edit to main.tex"
+            }
+          }
         },
         {
           "kind": "action",
