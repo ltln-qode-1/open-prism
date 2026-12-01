@@ -1,0 +1,25 @@
+# Fleet build and run (fleet.conf): builds the image from the Dockerfile and publishes ${PORT}.
+# The Dockerfile unpacks a release package, so fleet.conf's DOCKER_BUILD_CMD stages one in
+# target/docker-context and sets OPENPRISM_PACKAGE and OPENPRISM_VERSION first.
+# The end-user install stays in compose.yaml and compose.server.yaml.
+name: open-prism-fleet
+
+services:
+  open-prism:
+    build:
+      context: target/docker-context
+      dockerfile: ../../Dockerfile
+      args:
+        PACKAGE: ${OPENPRISM_PACKAGE:?run the fleet.conf DOCKER_BUILD_CMD}
+        VERSION: ${OPENPRISM_VERSION:-0.0.0}
+    init: true
+    environment:
+      OPENPRISM_WEB_HOST: 0.0.0.0
+      OPENPRISM_WEB_PORT: ${PORT:-3737}
+    ports:
+      - "${PORT:-3737}:${PORT:-3737}"
+    volumes:
+      - open-prism-fleet-data:/data
+
+volumes:
+  open-prism-fleet-data:
