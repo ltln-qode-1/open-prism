@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
@@ -28,6 +28,51 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// The web app giving up: this many exits within `EXIT_PERIOD`.
 const MAX_EXITS: usize = 3;
 const EXIT_PERIOD: Duration = Duration::from_secs(60);
+/// The most bytes of one output line kept; the rest of a longer line is dropped.
+const MAX_LINE_BYTES: usize = 16 * 1024;
+const TRUNCATED_MARKER: &str = " ...[line truncated]";
+
+/// The variables the web app may inherit from this process, and nothing else: the process
+/// environment can hold provider keys and session secrets it has no use for. The settings
+/// `WebServer::next` sets come on top. `NODE_OPTIONS` is deliberately absent (it can load
+/// code into Node and carry secrets). Proxy URLs may embed credentials, but the web app's
+/// outgoing requests need them. Names compare case-insensitively on Windows only.
+const INHERITED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
+
+/// Whether the web app may inherit the variable `name` (any `LC_*` locale variable too).
+fn inherits_env(name: &str) -> bool {
+    INHERITED_ENV.contains(&name) || name.starts_with("LC_")
+}
 /// How long to wait for the program that opens the browser. Some openers stay until the
 /// browser closes, so one still running by then is taken as having worked.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
@@ -264,6 +309,10 @@ impl WebServer {
         command
             .args(&self.args)
             .current_dir(&self.dir)
+            .env_clear()
+            .envs(
+                std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(inherits_env)),
+            )
             // The web app has no use for the token: the API checks the session cookie.
             .env_remove(TOKEN_ENV)
             .envs(self.env.iter().map(|(key, value)| (key, value)))
@@ -394,23 +443,58 @@ pub fn sign_in_link(url: &str, token: &str) -> String {
 /// Logs each line the web app prints, as coming from `web`; stderr lines as warnings.
 async fn forward_lines(pipe: impl AsyncRead + Unpin, stderr: bool) {
     let mut reader = BufReader::new(pipe);
-    let mut line = Vec::new();
+    while let Some(text) = next_line(&mut reader, MAX_LINE_BYTES).await {
+        if stderr {
+            tracing::warn!(target: "web", "{text}");
+        } else {
+            tracing::info!(target: "web", "{text}");
+        }
+    }
+}
+
+/// The next non-blank line from `reader`, at most `max` bytes of it (then `TRUNCATED_MARKER`);
+/// `None` at the end or on a read error. Memory stays bounded by `max` however long the line.
+async fn next_line(reader: &mut (impl AsyncBufRead + Unpin), max: usize) -> Option<String> {
     loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
+        let mut line = Vec::new();
+        let mut truncated = false;
+        let mut seen = false;
+        loop {
+            let (used, done) = {
+                let buf = reader.fill_buf().await.ok()?;
+                if buf.is_empty() {
+                    break;
+                }
+                seen = true;
+                let (chunk, done) = match buf.iter().position(|&byte| byte == b'\n') {
+                    Some(end) => (&buf[..end], Some(end + 1)),
+                    None => (buf, None),
+                };
+                let room = max.saturating_sub(line.len());
+                if chunk.len() > room {
+                    truncated = true;
+                }
+                line.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                (done.unwrap_or(buf.len()), done.is_some())
+            };
+            reader.consume(used);
+            if done {
+                break;
+            }
+        }
+        if !seen {
+            return None;
         }
         let text = String::from_utf8_lossy(&line);
         let text = text.trim_end();
         if text.trim().is_empty() {
             continue;
         }
-        if stderr {
-            tracing::warn!(target: "web", "{text}");
-        } else {
-            tracing::info!(target: "web", "{text}");
+        let mut text = text.to_owned();
+        if truncated {
+            text.push_str(TRUNCATED_MARKER);
         }
+        return Some(text);
     }
 }
 
@@ -701,6 +785,36 @@ mod tests {
                 .any(|env| env == (OsStr::new("HOSTNAME"), Some(OsStr::new("0.0.0.0"))))
         );
         assert_eq!(web.url(), "http://127.0.0.1:3799");
+    }
+
+    #[tokio::test]
+    async fn a_runaway_line_is_cut_with_a_marker() {
+        let mut input = vec![b'a'; 100_000];
+        input.extend_from_slice(b"\nshort\n\n   \nlast");
+        let mut reader = BufReader::with_capacity(64, &input[..]);
+        let long = next_line(&mut reader, 1000).await.unwrap();
+        assert_eq!(long, format!("{}{TRUNCATED_MARKER}", "a".repeat(1000)));
+        assert_eq!(next_line(&mut reader, 1000).await.unwrap(), "short");
+        assert_eq!(next_line(&mut reader, 1000).await.unwrap(), "last");
+        assert_eq!(next_line(&mut reader, 1000).await, None);
+    }
+
+    #[test]
+    fn only_the_listed_variables_are_inherited() {
+        for name in ["PATH", "HOME", "HTTPS_PROXY", "no_proxy", "LC_ALL", "LANG"] {
+            assert!(inherits_env(name), "{name}");
+        }
+        for name in [
+            "NODE_OPTIONS",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "SESSION_SECRET",
+            "DATABASE_URL",
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+        ] {
+            assert!(!inherits_env(name), "{name}");
+        }
     }
 
     #[cfg(unix)]
