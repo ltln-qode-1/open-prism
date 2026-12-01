@@ -44,6 +44,11 @@ pub(crate) struct FakeKind {
     pub(crate) behaviour: HashMap<u32, Behaviour>,
     pub(crate) calls: Mutex<HashMap<u32, u32>>,
     pub(crate) plans: AtomicUsize,
+    /// `plan` fails with a retryable error this many times, then works.
+    pub(crate) plan_failures: usize,
+    /// `finish` fails with a retryable error this many times, then works.
+    pub(crate) finish_failures: usize,
+    pub(crate) finishes: AtomicUsize,
     pub(crate) running: AtomicUsize,
     pub(crate) most_running: AtomicUsize,
 }
@@ -73,8 +78,11 @@ impl JobKind for FakeKind {
     }
 
     fn plan<'a>(&'a self, job: &'a JobContext) -> BoxFuture<'a, Result<u32, JobError>> {
-        self.plans.fetch_add(1, Ordering::SeqCst);
+        let call = self.plans.fetch_add(1, Ordering::SeqCst) + 1;
         async move {
+            if call <= self.plan_failures {
+                return Err(JobError::Retryable("planning flaked".into()));
+            }
             if let Some(file) = self.needs_file
                 && !job.dir.join(file).is_file()
             {
@@ -128,7 +136,11 @@ impl JobKind for FakeKind {
         &'a self,
         job: &'a JobContext,
     ) -> BoxFuture<'a, Result<Option<String>, JobError>> {
+        let call = self.finishes.fetch_add(1, Ordering::SeqCst) + 1;
         async move {
+            if call <= self.finish_failures {
+                return Err(JobError::Retryable("finishing flaked".into()));
+            }
             let made = std::fs::read_dir(&job.dir).map_or(0, Iterator::count);
             Ok(Some(format!("project-with-{made}-steps")))
         }
@@ -629,4 +641,120 @@ async fn a_failed_preparation_leaves_no_job_and_no_directory() {
             .is_empty()
     );
     assert_eq!(std::fs::read_dir(&state.paths.jobs).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_queue_read_is_polled_again_without_a_wake_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path()).await;
+    state
+        .jobs
+        .register(Arc::new(FakeKind::new(2, 1, Duration::ZERO)));
+    let job = super::create(&state, "fake", "queued", &json!({}))
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE jobs RENAME TO jobs_away")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let (_stop, _task) = start(&state);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    sqlx::query("ALTER TABLE jobs_away RENAME TO jobs")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    assert_eq!(finished(&state, &job.id).await.state, JobState::Succeeded);
+}
+
+#[tokio::test]
+async fn a_retryable_plan_or_finish_error_is_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path()).await;
+    let mut flaky = FakeKind::new(2, 1, Duration::ZERO);
+    flaky.plan_failures = 2;
+    flaky.finish_failures = 2;
+    let flaky = Arc::new(flaky);
+    state.jobs.register(flaky.clone());
+    let (_stop, _task) = start(&state);
+
+    let job = super::create(&state, "fake", "flaky", &json!({}))
+        .await
+        .unwrap();
+    let done = finished(&state, &job.id).await;
+    assert_eq!(done.state, JobState::Succeeded, "{done:?}");
+    assert_eq!(flaky.plans.load(Ordering::SeqCst), 3);
+    assert_eq!(flaky.finishes.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_plan_that_fails_too_often_fails_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path()).await;
+    let mut broken = FakeKind::new(2, 1, Duration::ZERO);
+    broken.plan_failures = 3;
+    let broken = Arc::new(broken);
+    state.jobs.register(broken.clone());
+    let (_stop, _task) = start(&state);
+
+    let job = super::create(&state, "fake", "broken", &json!({}))
+        .await
+        .unwrap();
+    let done = finished(&state, &job.id).await;
+    assert_eq!(done.state, JobState::Failed);
+    let error = done.error.unwrap();
+    assert!(
+        error.contains("failed 3 times") && error.contains("planning flaked"),
+        "{error}"
+    );
+    assert_eq!(broken.plans.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_finish_that_fails_too_often_fails_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path()).await;
+    let mut broken = FakeKind::new(1, 1, Duration::ZERO);
+    broken.finish_failures = 3;
+    let broken = Arc::new(broken);
+    state.jobs.register(broken.clone());
+    let (_stop, _task) = start(&state);
+
+    let job = super::create(&state, "fake", "broken", &json!({}))
+        .await
+        .unwrap();
+    let done = finished(&state, &job.id).await;
+    assert_eq!(done.state, JobState::Failed);
+    let error = done.error.unwrap();
+    assert!(
+        error.contains("failed 3 times") && error.contains("finishing flaked"),
+        "{error}"
+    );
+    assert_eq!(broken.finishes.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn cancelling_during_a_backoff_sleep_cancels_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path()).await;
+    state.jobs.set_retry_delay(Duration::from_secs(60));
+    let mut flaky = FakeKind::new(2, 1, Duration::ZERO);
+    flaky.behaviour.insert(0, Behaviour::FailRetryable(1));
+    let flaky = Arc::new(flaky);
+    state.jobs.register(flaky.clone());
+    let (_stop, _task) = start(&state);
+
+    let job = super::create(&state, "fake", "sleepy", &json!({}))
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if flaky.calls(0) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    super::cancel(&state, &job.id).await.unwrap();
+    let done = finished(&state, &job.id).await;
+    assert_eq!(done.state, JobState::Cancelled, "{done:?}");
+    assert_eq!(flaky.calls(0), 1);
 }

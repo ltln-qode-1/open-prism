@@ -20,6 +20,8 @@ use crate::state::AppState;
 
 /// Failed attempts a step may retry after, for errors that can pass.
 const MAX_RETRIES: u32 = 2;
+/// The longest a retry waits, however many attempts failed (a shorter base delay is kept).
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// Threads for CPU-heavy work of all jobs together.
 const CPU_THREADS: usize = 2;
 
@@ -336,7 +338,12 @@ pub async fn run(state: AppState, shutdown: CancellationToken) {
             Ok(next) => next,
             Err(err) => {
                 tracing::error!(%err, "cannot read the job queue");
-                None
+                // Nothing will wake the loop for a job that is already queued: poll again soon.
+                tokio::select! {
+                    () = tokio::time::sleep(state.jobs.retry_delay()) => {}
+                    () = shutdown.cancelled() => {}
+                }
+                continue;
             }
         };
         match next {
@@ -429,7 +436,7 @@ async fn drive(
         .await
         .map_err(|err| JobError::Fatal(format!("cannot create the job's directory: {err}")))?;
     if needs_plan {
-        let total = guarded(&ctx, {
+        let total = guarded_retrying(&ctx, "planning", || {
             let (kind, ctx) = (kind.clone(), ctx.clone());
             async move { kind.plan(&ctx).await }
         })
@@ -476,7 +483,7 @@ async fn drive(
         }
     }
 
-    guarded(&ctx, {
+    guarded_retrying(&ctx, "finishing", || {
         let (kind, ctx) = (kind.clone(), ctx.clone());
         async move { kind.finish(&ctx).await }
     })
@@ -492,19 +499,54 @@ async fn run_step(kind: Arc<dyn JobKind>, ctx: JobContext, step: u32) -> Result<
                 let attempts = store::add_attempt(&ctx.state.db, &ctx.id, step)
                     .await
                     .map_err(fatal_db)?;
-                if attempts > MAX_RETRIES {
-                    return Err(JobError::Fatal(format!(
-                        "step {} failed {attempts} times: {error}",
-                        step + 1
-                    )));
-                }
-                tracing::warn!(job = %ctx.id, step, attempts, %error, "retrying a job step");
-                tokio::select! {
-                    () = tokio::time::sleep(ctx.state.jobs.retry_delay()) => {}
-                    () = ctx.cancel.cancelled() => return Err(JobError::Cancelled),
-                }
+                back_off(&ctx, &format!("step {}", step + 1), attempts, &error).await?;
             }
             Err(err) => return Err(err),
+        }
+    }
+}
+
+/// After a failed attempt: gives up once more than `MAX_RETRIES` attempts failed, else sleeps
+/// (longer after each one) unless the job is cancelled meanwhile.
+async fn back_off(
+    ctx: &JobContext,
+    what: &str,
+    attempts: u32,
+    error: &str,
+) -> Result<(), JobError> {
+    if attempts > MAX_RETRIES {
+        return Err(JobError::Fatal(format!(
+            "{what} failed {attempts} times: {error}"
+        )));
+    }
+    tracing::warn!(job = %ctx.id, what, attempts, %error, "retrying a job");
+    let base = ctx.state.jobs.retry_delay();
+    let delay = base
+        .saturating_mul(1 << (attempts - 1).min(16))
+        .min(MAX_RETRY_DELAY.max(base));
+    tokio::select! {
+        () = tokio::time::sleep(delay) => Ok(()),
+        () = ctx.cancel.cancelled() => Err(JobError::Cancelled),
+    }
+}
+
+/// `guarded` work that is run again after a retryable error, as steps are.
+async fn guarded_retrying<T: Send + 'static, F>(
+    ctx: &JobContext,
+    what: &str,
+    work: impl Fn() -> F,
+) -> Result<T, JobError>
+where
+    F: Future<Output = Result<T, JobError>> + Send + 'static,
+{
+    let mut attempts = 0;
+    loop {
+        match guarded(ctx, work()).await {
+            Err(JobError::Retryable(error)) => {
+                attempts += 1;
+                back_off(ctx, what, attempts, &error).await?;
+            }
+            other => return other,
         }
     }
 }
