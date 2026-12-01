@@ -26,7 +26,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::error::ApiError;
-use crate::mode::Mode;
+use crate::mode::{Mode, ServerSettings};
 use crate::state::AppState;
 use crate::users::{SessionUser, UserRole};
 
@@ -236,11 +236,7 @@ fn check_origin(state: &AppState, jar: &CookieJar, request: &Request) -> Result<
         .headers()
         .get(axum::http::header::ORIGIN)
         .and_then(|value| value.to_str().ok());
-    let refused = match origin {
-        Some(origin) => origin != server.public_url.origin(),
-        // Without a cookie there is nothing a forged request could use (signing in, say).
-        None => has_cookie,
-    };
+    let refused = origin_refused(server, has_cookie, origin, request.headers());
     if refused {
         return Err(ApiError::new(
             axum::http::StatusCode::FORBIDDEN,
@@ -249,6 +245,50 @@ fn check_origin(state: &AppState, jar: &CookieJar, request: &Request) -> Result<
         ));
     }
     Ok(())
+}
+
+/// Whether a write with this `Origin` is cross-site. Without a cookie there is nothing a forged
+/// request could use (signing in, say), so a missing `Origin` only counts with one.
+fn origin_refused(
+    server: &ServerSettings,
+    has_cookie: bool,
+    origin: Option<&str>,
+    headers: &HeaderMap,
+) -> bool {
+    match origin {
+        Some(origin) => {
+            origin != server.public_url.origin()
+                && !(server.trust_host_header && origin_is_request_host(server, origin, headers))
+        }
+        None => has_cookie,
+    }
+}
+
+fn first_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// Whether `origin` is the host this request was addressed to: `X-Forwarded-Host` (set by the
+/// web server in front) or else `Host`, with `X-Forwarded-Proto` or else the public URL's scheme.
+/// A page on another site cannot make a browser send a different `Host` with its own origin.
+fn origin_is_request_host(server: &ServerSettings, origin: &str, headers: &HeaderMap) -> bool {
+    let Some(host) = first_header(headers, "x-forwarded-host")
+        .or_else(|| first_header(headers, "host"))
+    else {
+        return false;
+    };
+    let default_scheme = if server.public_url.is_https() {
+        "https"
+    } else {
+        "http"
+    };
+    let scheme = first_header(headers, "x-forwarded-proto").unwrap_or(default_scheme);
+    origin.eq_ignore_ascii_case(&format!("{scheme}://{host}"))
 }
 
 /// The principal of a request that passed [`require_session`].
@@ -271,6 +311,65 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mode::ModeArg;
+
+    fn server_settings(trust_host_header: bool) -> ServerSettings {
+        let mode = Mode::resolve(ModeArg::Server, Some("http://localhost:3737"), true)
+            .unwrap()
+            .with_trust_host_header(trust_host_header)
+            .unwrap();
+        mode.server().unwrap().clone()
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, value.parse().unwrap());
+        }
+        map
+    }
+
+    #[test]
+    fn origin_off_refuses_a_foreign_origin() {
+        let headers = headers(&[("host", "qa.internal:3737")]);
+        let settings = server_settings(false);
+        assert!(origin_refused(&settings, true, Some("http://qa.internal:3737"), &headers));
+        assert!(origin_refused(&settings, true, Some("http://evil.example"), &headers));
+    }
+
+    #[test]
+    fn origin_off_accepts_the_public_url() {
+        let headers = headers(&[("host", "qa.internal:3737")]);
+        assert!(!origin_refused(
+            &server_settings(false),
+            true,
+            Some("http://localhost:3737"),
+            &headers
+        ));
+    }
+
+    #[test]
+    fn origin_on_accepts_the_request_host() {
+        let settings = server_settings(true);
+        let direct = headers(&[("host", "qa.internal:3737")]);
+        assert!(!origin_refused(&settings, true, Some("http://qa.internal:3737"), &direct));
+        let proxied = headers(&[
+            ("host", "127.0.0.1:8787"),
+            ("x-forwarded-host", "qa.internal:3737"),
+            ("x-forwarded-proto", "http"),
+        ]);
+        assert!(!origin_refused(&settings, true, Some("http://qa.internal:3737"), &proxied));
+    }
+
+    #[test]
+    fn origin_on_still_refuses_another_site_and_a_missing_origin() {
+        let settings = server_settings(true);
+        let headers = headers(&[("host", "qa.internal:3737")]);
+        assert!(origin_refused(&settings, true, Some("http://evil.example"), &headers));
+        assert!(origin_refused(&settings, true, Some("https://qa.internal:3737"), &headers));
+        assert!(origin_refused(&settings, true, None, &headers));
+        assert!(!origin_refused(&settings, false, None, &headers));
+    }
 
     fn token() -> AccessToken {
         AccessToken::new("a".repeat(64)).unwrap()

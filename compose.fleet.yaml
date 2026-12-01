@@ -15,9 +15,11 @@ services:
       # Server mode with accounts: the `user qa-session` command bin/qa-login runs needs it, and the
       # QA session check (/api/auth/me) only means something with accounts. Plain http for the private fleet.
       OPENPRISM_MODE: server
-      # Writes are refused unless their Origin is this URL (design D5), so it must be the address the QA
-      # browser opens: TEST_BASE_URL when the fleet sets it, else localhost on the published port.
-      OPENPRISM_PUBLIC_URL: ${TEST_BASE_URL:-http://localhost:${PORT:-3737}}
+      # Writes are refused unless their Origin is the public URL (design D5). QA opens this stack at an
+      # address unknown when it starts, so also accept an Origin equal to the host the request was
+      # addressed to. A page on another site still cannot match it. Fleet stack only.
+      OPENPRISM_TRUST_HOST_HEADER: "true"
+      OPENPRISM_PUBLIC_URL: http://localhost:${PORT:-3737}
       OPENPRISM_INSECURE_HTTP: "true"
     ports:
       - "${PORT:-3737}:${PORT:-3737}"

@@ -28,9 +28,27 @@ pub struct ServerSettings {
     pub public_url: PublicUrl,
     /// `--insecure-http`: a plain `http://` public URL was allowed, for a test.
     pub insecure_http: bool,
+    /// `--trust-host-header`: a write is also accepted when its `Origin` is the host the request
+    /// was addressed to, not only `public_url`. For a throwaway test stack whose address is not
+    /// known when it starts.
+    pub trust_host_header: bool,
 }
 
 impl Mode {
+    /// Applies `--trust-host-header`, which only means something in server mode.
+    pub fn with_trust_host_header(self, trust_host_header: bool) -> Result<Self, String> {
+        match self {
+            Self::Server(settings) => Ok(Self::Server(ServerSettings {
+                trust_host_header,
+                ..settings
+            })),
+            Self::Single if trust_host_header => {
+                Err("--trust-host-header only applies with --mode server".into())
+            }
+            Self::Single => Ok(Self::Single),
+        }
+    }
+
     /// Checks the mode flags together; every combination that cannot work is an error.
     pub fn resolve(
         mode: ModeArg,
@@ -64,6 +82,7 @@ impl Mode {
                 Ok(Self::Server(ServerSettings {
                     public_url,
                     insecure_http,
+                    trust_host_header: false,
                 }))
             }
         }
@@ -148,6 +167,19 @@ mod tests {
         assert!(err.contains("--public-url only applies"), "{err}");
         let err = Mode::resolve(ModeArg::Single, None, true).unwrap_err();
         assert!(err.contains("--insecure-http only applies"), "{err}");
+    }
+
+    #[test]
+    fn trust_host_header_needs_server_mode() {
+        let single = Mode::resolve(ModeArg::Single, None, false).unwrap();
+        assert!(single.clone().with_trust_host_header(true).is_err());
+        assert_eq!(single.with_trust_host_header(false), Ok(Mode::Single));
+
+        let server = Mode::resolve(ModeArg::Server, Some("https://prism.example.org"), false)
+            .unwrap()
+            .with_trust_host_header(true)
+            .unwrap();
+        assert!(server.server().unwrap().trust_host_header);
     }
 
     #[test]

@@ -40,6 +40,12 @@ pub struct Args {
     #[arg(long, env = "OPENPRISM_INSECURE_HTTP", global = true)]
     pub insecure_http: bool,
 
+    /// Server mode: also accept a write whose Origin is the host the request was addressed to
+    /// (Host, or X-Forwarded-Host), not only --public-url. For a throwaway test stack reached at
+    /// an address unknown when it starts; leave it off anywhere else.
+    #[arg(long, env = "OPENPRISM_TRUST_HOST_HEADER", global = true)]
+    pub trust_host_header: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -138,7 +144,8 @@ impl Args {
 
     /// The mode, after checking `--mode`, `--public-url` and `--insecure-http` together.
     pub fn mode(&self) -> Result<Mode, String> {
-        Mode::resolve(self.mode, self.public_url.as_deref(), self.insecure_http)
+        Mode::resolve(self.mode, self.public_url.as_deref(), self.insecure_http)?
+            .with_trust_host_header(self.trust_host_header)
     }
 
     pub fn resolve_data_dir(&self) -> anyhow::Result<PathBuf> {
