@@ -19,8 +19,10 @@ function sse(delta, finish) {
     `data: ${JSON.stringify({
       id: "qa-1",
       object: "chat.completion.chunk",
+      created: 1,
       model: "qa-model",
       choices: [{ index: 0, delta: d, finish_reason: f }],
+      ...(f ? { usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } } : {}),
     })}\n\n`;
   return chunk(delta, null) + chunk({}, finish) + "data: [DONE]\n\n";
 }
