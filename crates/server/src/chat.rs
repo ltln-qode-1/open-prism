@@ -194,7 +194,7 @@ pub async fn list_threads(
     .fetch_all(&state.db)
     .await?;
     rows.iter()
-        .map(|row| summary(row, row.try_get::<bool, _>("awaiting").unwrap_or(false)))
+        .map(|row| summary(row, row.try_get::<bool, _>("awaiting")?))
         .collect()
 }
 
@@ -229,7 +229,7 @@ pub async fn thread(state: &AppState, id: &str) -> Result<ThreadSummary, ApiErro
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::not_found("no such conversation"))?;
-    summary(&row, row.try_get::<bool, _>("awaiting").unwrap_or(false))
+    summary(&row, row.try_get::<bool, _>("awaiting")?)
 }
 
 /// The project of a conversation and who started it (`None`: single-user mode or the access token).
@@ -246,10 +246,13 @@ pub async fn thread_owner(
 
 /// Who started a conversation, for the snapshots its edits make; only they can use it (D7).
 async fn thread_author(state: &AppState, id: &str) -> Option<String> {
-    thread_owner(state, id)
-        .await
-        .ok()
-        .and_then(|(_, user)| user)
+    match thread_owner(state, id).await {
+        Ok((_, user)) => user,
+        Err(err) => {
+            tracing::warn!(thread_id = id, %err, "cannot read the author of a conversation");
+            None
+        }
+    }
 }
 
 pub async fn delete_thread(state: &AppState, id: &str) -> Result<(), ApiError> {
@@ -347,11 +350,20 @@ pub async fn view(state: &AppState, id: &str) -> Result<ThreadView, ApiError> {
 }
 
 async fn append(state: &AppState, thread_id: &str, message: &Message) -> Result<(), ApiError> {
+    let mut conn = state.db.acquire().await?;
+    append_on(&mut conn, thread_id, message).await
+}
+
+async fn append_on(
+    conn: &mut sqlx::SqliteConnection,
+    thread_id: &str,
+    message: &Message,
+) -> Result<(), ApiError> {
     sqlx::query("INSERT INTO ai_messages (thread_id, message_json, created_at) VALUES (?, ?, ?)")
         .bind(thread_id)
         .bind(serde_json::to_string(message).map_err(ApiError::internal)?)
         .bind(now_ms())
-        .execute(&state.db)
+        .execute(conn)
         .await?;
     Ok(())
 }
@@ -427,47 +439,44 @@ pub async fn send_message(
         return Err(ApiError::bad_request("the message is empty"));
     }
     let prepared = prepare(state, thread_id, request.model, request.editor).await?;
-    // A new message means the user moved on: undecided edits count as rejected.
-    let pending = patches(state, thread_id)
-        .await?
-        .into_iter()
-        .filter(|patch| patch.status == PatchStatus::Pending)
-        .collect::<Vec<_>>();
-    if !pending.is_empty() {
-        let decisions = pending
-            .iter()
-            .map(|patch| PatchDecision {
-                patch_id: patch.id.clone(),
-                accepted: vec![false; patch.hunks.len()],
-                failed: Vec::new(),
-                note: Some("The user sent a new message instead of deciding.".into()),
-            })
-            .collect();
-        record_decisions(state, thread_id, decisions).await?;
-    }
     let dir = state
         .paths
         .thread_attachments_dir(&prepared.project.id, thread_id);
     let images = images::store(&dir, images).await?;
     let has_images = !images.is_empty();
-    append(
-        state,
-        thread_id,
-        &Message::User {
-            text: text.clone(),
-            images,
-        },
-    )
-    .await?;
     let mut title: String = text.lines().next().unwrap_or("").chars().take(60).collect();
     if title.is_empty() && has_images {
         "Image".clone_into(&mut title);
     }
+
+    // A new message means the user moved on: undecided edits count as rejected.
+    let all = patches(state, thread_id).await?;
+    let decisions: Vec<PatchDecision> = all
+        .iter()
+        .filter(|patch| patch.status == PatchStatus::Pending)
+        .map(|patch| PatchDecision {
+            patch_id: patch.id.clone(),
+            accepted: vec![false; patch.hunks.len()],
+            failed: Vec::new(),
+            note: Some("The user sent a new message instead of deciding.".into()),
+        })
+        .collect();
+    let mut tx = state.db.begin().await?;
+    let recorded = if decisions.is_empty() {
+        None
+    } else {
+        Some(write_decisions(&mut tx, thread_id, all, decisions).await?)
+    };
+    append_on(&mut tx, thread_id, &Message::User { text, images }).await?;
     sqlx::query("UPDATE ai_threads SET title = ? WHERE id = ? AND title = 'New chat'")
         .bind(&title)
         .bind(thread_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+    if let Some(recorded) = recorded {
+        snapshot_accepted(state, thread_id, recorded).await;
+    }
     Ok(stream_turn(state.clone(), prepared))
 }
 
@@ -481,14 +490,36 @@ pub async fn decide(
     Ok(stream_turn(state.clone(), prepared))
 }
 
-/// Stores decisions for every pending patch and the message that tells the model about them.
+/// What `write_decisions` leaves for after the commit: the snapshot of the accepted edits.
+struct Recorded {
+    project_id: String,
+    accepted: Vec<Patch>,
+}
+
+/// Stores decisions for every pending patch and the message that tells the model about them,
+/// all or nothing.
 async fn record_decisions(
     state: &AppState,
     thread_id: &str,
     decisions: Vec<PatchDecision>,
 ) -> Result<(), ApiError> {
-    let pending: HashMap<String, Patch> = patches(state, thread_id)
-        .await?
+    let all = patches(state, thread_id).await?;
+    let mut tx = state.db.begin().await?;
+    let recorded = write_decisions(&mut tx, thread_id, all, decisions).await?;
+    tx.commit().await?;
+    snapshot_accepted(state, thread_id, recorded).await;
+    Ok(())
+}
+
+/// Validates the decisions against the pending patches among `all` and writes them on `conn`,
+/// which the caller wraps in a transaction.
+async fn write_decisions(
+    conn: &mut sqlx::SqliteConnection,
+    thread_id: &str,
+    all: Vec<Patch>,
+    decisions: Vec<PatchDecision>,
+) -> Result<Recorded, ApiError> {
+    let pending: HashMap<String, Patch> = all
         .into_iter()
         .filter(|patch| patch.status == PatchStatus::Pending)
         .map(|patch| (patch.id.clone(), patch))
@@ -522,7 +553,7 @@ async fn record_decisions(
     let row =
         sqlx::query("SELECT project_id, edit_mode, pending_json FROM ai_threads WHERE id = ?")
             .bind(thread_id)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *conn)
             .await?;
     let project_id: String = row.try_get("project_id")?;
     let pending_json: Option<String> = row.try_get("pending_json")?;
@@ -551,47 +582,65 @@ async fn record_decisions(
             .bind(status_str(decision.status()))
             .bind(now)
             .bind(id)
-            .execute(&state.db)
+            .execute(&mut *conn)
             .await?;
     }
-    append(state, thread_id, &message).await?;
+    append_on(conn, thread_id, &message).await?;
     sqlx::query("UPDATE ai_threads SET pending_json = NULL, edit_mode = NULL WHERE id = ?")
         .bind(thread_id)
-        .execute(&state.db)
+        .execute(conn)
         .await?;
 
     // The client saved the accepted edits before sending the decisions.
-    let mut accepted: Vec<&Patch> = pending
-        .values()
+    let accepted = pending
+        .into_values()
         .filter(|patch| decisions[&patch.id].accepted.iter().any(|yes| *yes))
         .collect();
-    if !accepted.is_empty() {
-        accepted.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.id.cmp(&b.id)));
-        let summary = ai_edit_summary(&accepted);
-        let author = thread_author(state, thread_id).await;
-        history::take_quietly(
-            state,
-            &project_id,
-            SnapshotKind::AiEdit,
-            &summary,
-            author.as_deref(),
-        )
-        .await;
+    Ok(Recorded {
+        project_id,
+        accepted,
+    })
+}
+
+/// Snapshots the project after the accepted edits; a failure is logged, never raised.
+async fn snapshot_accepted(state: &AppState, thread_id: &str, recorded: Recorded) {
+    let Recorded {
+        project_id,
+        mut accepted,
+    } = recorded;
+    if accepted.is_empty() {
+        return;
     }
-    Ok(())
+    accepted.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.id.cmp(&b.id)));
+    let refs: Vec<&Patch> = accepted.iter().collect();
+    let summary = ai_edit_summary(&refs);
+    let author = thread_author(state, thread_id).await;
+    history::take_quietly(
+        state,
+        &project_id,
+        SnapshotKind::AiEdit,
+        &summary,
+        author.as_deref(),
+    )
+    .await;
 }
 
 /// Older messages are dropped until the history fits; it always starts with a user message.
 fn trim_history(mut history: Vec<Message>) -> Vec<Message> {
-    let size = |m: &Message| serde_json::to_string(m).map_or(0, |s| s.len());
-    let mut total: usize = history.iter().map(size).sum();
-    while total > MAX_HISTORY_CHARS && history.len() > 1 {
-        total -= size(&history[0]);
-        history.remove(0);
+    let sizes: Vec<usize> = history
+        .iter()
+        .map(|m| serde_json::to_string(m).map_or(0, |s| s.len()))
+        .collect();
+    let mut total: usize = sizes.iter().sum();
+    let mut cut = 0;
+    while total > MAX_HISTORY_CHARS && history.len() - cut > 1 {
+        total -= sizes[cut];
+        cut += 1;
     }
-    while history.len() > 1 && !matches!(history[0], Message::User { .. }) {
-        history.remove(0);
+    while history.len() - cut > 1 && !matches!(history[cut], Message::User { .. }) {
+        cut += 1;
     }
+    history.drain(..cut);
     history
 }
 
@@ -1019,4 +1068,202 @@ pub async fn inline(
         to_sse(&event)
     });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::AccessToken;
+    use crate::projects::{CreateProjectRequest, ProjectTemplate};
+
+    /// The implementation `trim_history` replaced, kept as the reference for its output.
+    fn trim_history_reference(mut history: Vec<Message>) -> Vec<Message> {
+        let size = |m: &Message| serde_json::to_string(m).map_or(0, |s| s.len());
+        let mut total: usize = history.iter().map(size).sum();
+        while total > MAX_HISTORY_CHARS && history.len() > 1 {
+            total -= size(&history[0]);
+            history.remove(0);
+        }
+        while history.len() > 1 && !matches!(history[0], Message::User { .. }) {
+            history.remove(0);
+        }
+        history
+    }
+
+    fn tool() -> Message {
+        Message::Tool {
+            results: Vec::new(),
+        }
+    }
+
+    fn assistant() -> Message {
+        Message::Assistant { parts: Vec::new() }
+    }
+
+    #[test]
+    fn trim_history_matches_the_reference_on_a_table_of_cases() {
+        let big = |c: char| Message::user(c.to_string().repeat(MAX_HISTORY_CHARS / 2));
+        let cases: Vec<Vec<Message>> = vec![
+            Vec::new(),
+            vec![Message::user("hi")],
+            vec![Message::user("a"), assistant(), Message::user("b")],
+            vec![tool(), assistant(), Message::user("x"), assistant()],
+            vec![tool(), tool()],
+            vec![assistant()],
+            vec![big('a'), assistant(), big('b'), assistant(), big('c')],
+            vec![big('a'), big('b'), tool(), big('c'), assistant(), tool()],
+            vec![Message::user("a".repeat(MAX_HISTORY_CHARS * 2))],
+            vec![
+                big('a'),
+                big('b'),
+                big('c'),
+                assistant(),
+                tool(),
+                Message::user("tail"),
+            ],
+        ];
+        for (index, case) in cases.into_iter().enumerate() {
+            assert_eq!(
+                trim_history(case.clone()),
+                trim_history_reference(case),
+                "case {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn trim_history_starts_with_a_user_message_when_it_can() {
+        let big = Message::user("a".repeat(MAX_HISTORY_CHARS - 10));
+        let trimmed = trim_history(vec![big, assistant(), tool(), Message::user("last")]);
+        assert_eq!(trimmed, vec![Message::user("last")]);
+    }
+
+    struct Fixture {
+        state: AppState,
+        thread_id: String,
+        patch_id: String,
+        _dir: tempfile::TempDir,
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(
+            &dir.path().join("data"),
+            AccessToken::new(&"0123456789abcdef".repeat(4)).unwrap(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let project = projects::create(
+            &state,
+            None,
+            CreateProjectRequest {
+                name: "Atomic".into(),
+                template: ProjectTemplate::default(),
+            },
+        )
+        .await
+        .unwrap();
+        let thread = create_thread(&state, &project.id, None).await.unwrap();
+        let patch = Patch {
+            id: "patch-1".into(),
+            file: "main.tex".into(),
+            summary: "Greet".into(),
+            creates_file: false,
+            hunks: vec![openprism_ai::patch::Hunk {
+                old: "a".into(),
+                new: "b".into(),
+            }],
+            status: PatchStatus::Pending,
+        };
+        sqlx::query("INSERT INTO ai_patches (id, thread_id, patch_json, status, created_at) VALUES (?, ?, ?, 'pending', 1)")
+            .bind(&patch.id)
+            .bind(&thread.id)
+            .bind(serde_json::to_string(&patch).unwrap())
+            .execute(&state.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE ai_threads SET pending_json = '{\"results\":[]}', edit_mode = 'tools' WHERE id = ?")
+            .bind(&thread.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        Fixture {
+            state,
+            thread_id: thread.id,
+            patch_id: patch.id,
+            _dir: dir,
+        }
+    }
+
+    async fn break_message_inserts(state: &AppState) {
+        sqlx::query(
+            "CREATE TRIGGER fail_messages BEFORE INSERT ON ai_messages
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+    }
+
+    async fn untouched(f: &Fixture) {
+        let status: String = sqlx::query_scalar("SELECT status FROM ai_patches WHERE id = ?")
+            .bind(&f.patch_id)
+            .fetch_one(&f.state.db)
+            .await
+            .unwrap();
+        assert_eq!(status, "pending");
+        let (pending, mode): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT pending_json, edit_mode FROM ai_threads WHERE id = ?")
+                .bind(&f.thread_id)
+                .fetch_one(&f.state.db)
+                .await
+                .unwrap();
+        assert_eq!(pending.as_deref(), Some("{\"results\":[]}"));
+        assert_eq!(mode.as_deref(), Some("tools"));
+    }
+
+    fn accept_all(f: &Fixture) -> Vec<PatchDecision> {
+        vec![PatchDecision {
+            patch_id: f.patch_id.clone(),
+            accepted: vec![true],
+            failed: Vec::new(),
+            note: None,
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_leaves_the_decisions_unrecorded_and_resendable() {
+        let f = fixture().await;
+        break_message_inserts(&f.state).await;
+        let result = record_decisions(&f.state, &f.thread_id, accept_all(&f)).await;
+        assert!(result.is_err());
+        untouched(&f).await;
+
+        sqlx::query("DROP TRIGGER fail_messages")
+            .execute(&f.state.db)
+            .await
+            .unwrap();
+        record_decisions(&f.state, &f.thread_id, accept_all(&f))
+            .await
+            .unwrap();
+        let status: String = sqlx::query_scalar("SELECT status FROM ai_patches WHERE id = ?")
+            .bind(&f.patch_id)
+            .fetch_one(&f.state.db)
+            .await
+            .unwrap();
+        assert_eq!(status, "accepted");
+    }
+
+    #[tokio::test]
+    async fn an_uncommitted_transaction_records_nothing() {
+        let f = fixture().await;
+        let mut tx = f.state.db.begin().await.unwrap();
+        let all = patches(&f.state, &f.thread_id).await.unwrap();
+        write_decisions(&mut tx, &f.thread_id, all, accept_all(&f))
+            .await
+            .unwrap();
+        drop(tx);
+        untouched(&f).await;
+    }
 }
