@@ -15,7 +15,7 @@ use openprism_ai::agent::{
 };
 use openprism_ai::context::{EditMode, EditorContext, PromptInput, system_prompt};
 use openprism_ai::error::AiError;
-use openprism_ai::llm::{LlmEvent, LlmRequest, Message, Model, Usage};
+use openprism_ai::llm::{AssistantPart, LlmEvent, LlmRequest, Message, Model, Usage};
 use openprism_ai::patch::{Patch, PatchStatus};
 use openprism_ai::provider::ProviderKind;
 use openprism_ai::tools::{CompileSummary, ToolContext};
@@ -684,26 +684,37 @@ fn stream_turn(
             editor,
         } = prepared;
         let _guard = guard;
-        let outcome = run_and_save(
-            &state,
-            &project,
-            &thread_id,
-            &model_ref,
-            &model,
-            provider_kind,
-            &editor,
-            &tx,
-            &cancel,
-        )
-        .await;
-        let (status, error) = match outcome {
-            Ok(done) => done,
-            Err(err) => {
-                tracing::error!(?err, thread = %thread_id, "AI turn failed");
-                (
-                    DoneStatus::Error,
-                    Some(("the conversation could not be saved".to_owned(), false)),
+        // The turn runs in its own task so that a panic is caught, logged and shown.
+        let turn = tokio::spawn({
+            let state = state.clone();
+            let thread_id = thread_id.clone();
+            let tx = tx.clone();
+            let cancel = cancel.clone();
+            async move {
+                run_and_save(
+                    &state,
+                    &project,
+                    &thread_id,
+                    &model_ref,
+                    &model,
+                    provider_kind,
+                    &editor,
+                    &tx,
+                    &cancel,
                 )
+                .await
+            }
+        })
+        .await;
+        let (status, error) = match turn {
+            Ok(Ok(done)) => done,
+            Ok(Err(err)) => {
+                tracing::error!(?err, thread = %thread_id, "AI turn failed");
+                record_failure(&state, &thread_id, "The conversation could not be saved.").await
+            }
+            Err(err) => {
+                tracing::error!(?err, thread = %thread_id, "AI turn stopped unexpectedly");
+                record_failure(&state, &thread_id, "The assistant stopped unexpectedly.").await
             }
         };
         if let Some((message, retryable)) = error {
@@ -716,6 +727,33 @@ fn stream_turn(
         to_sse(&event)
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// Stores a failed turn as an assistant message, so the thread never ends on a bare question.
+/// When even that cannot be stored the message goes to the browser as an error event instead.
+async fn record_failure(
+    state: &AppState,
+    thread_id: &str,
+    reason: &str,
+) -> (DoneStatus, Option<(String, bool)>) {
+    let message = format!("{reason} Nothing was changed; ask again.");
+    let reply = Message::Assistant {
+        parts: vec![AssistantPart::Text {
+            text: message.clone(),
+        }],
+    };
+    let stored = async {
+        let mut conn = state.db.acquire().await?;
+        append_on(&mut conn, thread_id, &reply).await
+    }
+    .await;
+    match stored {
+        Ok(()) => (DoneStatus::Error, None),
+        Err(err) => {
+            tracing::error!(?err, thread = %thread_id, "could not store the failure message");
+            (DoneStatus::Error, Some((message, false)))
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1264,5 +1302,20 @@ mod tests {
             .unwrap();
         drop(tx);
         untouched(&f).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_is_stored_as_an_assistant_message() {
+        let f = fixture().await;
+        let before = messages(&f.state, &f.thread_id).await.unwrap().len();
+        let (status, error) = record_failure(&f.state, &f.thread_id, "The assistant stopped.").await;
+        assert_eq!(status, DoneStatus::Error);
+        assert!(error.is_none());
+        let stored = messages(&f.state, &f.thread_id).await.unwrap();
+        assert_eq!(stored.len(), before + 1);
+        let Message::Assistant { parts } = &stored[before].message else {
+            panic!("expected an assistant message");
+        };
+        assert!(matches!(&parts[0], AssistantPart::Text { text } if text.contains("stopped")));
     }
 }
