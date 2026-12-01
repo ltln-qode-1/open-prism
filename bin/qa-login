@@ -34,7 +34,11 @@ SESSION_NAME=openprism_session
 mint_session() {
   # The server-mode account of the email is created when missing; the last line is the cookie value
   # (earlier lines can be log output). The container has the data dir and mode in its own env.
-  docker compose exec -T open-prism /opt/open-prism/bin/open-prism-api qa-session "$QA_LOGIN_EMAIL" | tail -n 1
+  # QA runs this script itself, without fleet.conf's COMPOSE_FILE and from any directory: name the fleet
+  # stack (file, project, service) explicitly and run from the repo root.
+  local root
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  (cd "$root" && docker compose -f compose.fleet.yaml -p open-prism-fleet exec -T open-prism /opt/open-prism/bin/open-prism-api user qa-session "$QA_LOGIN_EMAIL") | tail -n 1
 }
 # <<< mint_session
 

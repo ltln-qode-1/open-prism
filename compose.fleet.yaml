@@ -12,6 +12,11 @@ services:
     environment:
       OPENPRISM_WEB_HOST: 0.0.0.0
       OPENPRISM_WEB_PORT: ${PORT:-3737}
+      # Server mode with accounts: the `user qa-session` command bin/qa-login runs needs it, and the
+      # QA session check (/api/auth/me) only means something with accounts. Plain http for the private fleet.
+      OPENPRISM_MODE: server
+      OPENPRISM_PUBLIC_URL: http://localhost:${PORT:-3737}
+      OPENPRISM_INSECURE_HTTP: "true"
     ports:
       - "${PORT:-3737}:${PORT:-3737}"
     volumes:
