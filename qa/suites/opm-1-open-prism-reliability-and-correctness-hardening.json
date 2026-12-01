@@ -264,8 +264,8 @@
           "expected": {
             "kind": "visible",
             "target": {
-              "by": "text",
-              "name": "Is main.tex empty? {{run_id}}",
+              "by": "testid",
+              "name": "user-message",
               "nth": 0
             }
           }
@@ -305,9 +305,9 @@
           "expected": {
             "kind": "visible",
             "target": {
-              "by": "text",
-              "name": "And is it still empty? {{run_id}}",
-              "nth": 0
+              "by": "testid",
+              "name": "user-message",
+              "nth": 1
             }
           }
         },

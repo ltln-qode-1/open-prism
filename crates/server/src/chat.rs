@@ -349,11 +349,6 @@ pub async fn view(state: &AppState, id: &str) -> Result<ThreadView, ApiError> {
     })
 }
 
-async fn append(state: &AppState, thread_id: &str, message: &Message) -> Result<(), ApiError> {
-    let mut conn = state.db.acquire().await?;
-    append_on(&mut conn, thread_id, message).await
-}
-
 async fn append_on(
     conn: &mut sqlx::SqliteConnection,
     thread_id: &str,
@@ -813,8 +808,11 @@ async fn run_and_save(
         settings::remember_tools(state, model_ref, true).await?;
     }
 
+    // Messages, patches and the thread row land together, so a reader never sees a turn whose
+    // proposed edits or token counts are missing.
+    let mut tx = state.db.begin().await?;
     for message in &result.messages {
-        append(state, thread_id, message).await?;
+        append_on(&mut tx, thread_id, message).await?;
     }
     let now = now_ms();
     for patch in &result.patches {
@@ -823,7 +821,7 @@ async fn run_and_save(
             .bind(thread_id)
             .bind(serde_json::to_string(patch).map_err(ApiError::internal)?)
             .bind(now)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
     }
     let pending = result
@@ -849,8 +847,9 @@ async fn run_and_save(
     .bind(i64::from(result.usage.output_tokens))
     .bind(now)
     .bind(thread_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     record_usage(state, Some(thread_id), model_ref, result.usage).await?;
 
     let status = result.status.unwrap_or(DoneStatus::Complete);

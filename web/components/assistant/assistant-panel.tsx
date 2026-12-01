@@ -934,7 +934,10 @@ function UserBubble({
   images?: Thumbnail[];
 }) {
   return (
-    <li className="ml-6 flex flex-col items-end gap-1 self-end">
+    <li
+      data-testid="user-message"
+      className="ml-6 flex flex-col items-end gap-1 self-end"
+    >
       {images.length > 0 && (
         <div className="flex flex-wrap justify-end gap-1.5">
           {images.map((image) => (
