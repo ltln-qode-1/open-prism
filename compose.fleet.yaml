@@ -22,32 +22,18 @@ services:
       OPENPRISM_PUBLIC_URL: http://localhost:${PORT:-3737}
       OPENPRISM_INSECURE_HTTP: "true"
       FAKE_LLM_PORT: "8080"
-    # The scripted model also runs inside this container, on loopback, so a provider pointed at
-    # http://127.0.0.1:8080/<route>/v1 never depends on service DNS between containers.
+    # Scripted OpenAI-compatible model for epic QA, baked into this image (Dockerfile.fleet) and run
+    # on the app's own loopback: a provider pointed at http://127.0.0.1:8080/<route>/v1 needs neither
+    # service DNS nor a bind mount. Fleet stack only; the end-user compose files do not run it.
     entrypoint:
       - /bin/sh
       - -c
-      - /opt/open-prism/node/bin/node /stub/fake-llm.js & exec /opt/open-prism/open-prism "$$@"
+      - /opt/open-prism/node/bin/node /opt/open-prism/fake-llm.js & exec /opt/open-prism/open-prism "$$@"
       - open-prism
     ports:
       - "${PORT:-3737}:${PORT:-3737}"
     volumes:
       - open-prism-fleet-data:/data
-      - ./qa/stubs/fake-llm.js:/stub/fake-llm.js:ro
-    depends_on:
-      - fake-llm
-
-  # Scripted OpenAI-compatible model for epic QA: qa/suites register http://fake-llm:8080/<route>/v1
-  # as a provider through the settings page. Internal only (no published port), and not part of
-  # the end-user compose files or the production image; it reuses the node image the build already pulls.
-  fake-llm:
-    image: node:22.23.5-bookworm-slim
-    init: true
-    command: ["node", "/stub/fake-llm.js"]
-    environment:
-      FAKE_LLM_PORT: "8080"
-    volumes:
-      - ./qa/stubs/fake-llm.js:/stub/fake-llm.js:ro
 
 volumes:
   open-prism-fleet-data:

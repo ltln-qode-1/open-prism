@@ -266,7 +266,7 @@
             "target": {
               "by": "text",
               "name": "Is main.tex empty? {{run_id}}",
-              "nth": 0
+              "nth": 1
             }
           }
         },
