@@ -12,7 +12,27 @@ use crate::cli::UserCommand;
 use crate::db::now_ms;
 use crate::links;
 use crate::mode::Mode;
+use crate::sessions;
 use crate::users::{self, UserRole};
+
+/// The user name of an email address: user names have no `@` or `+`, so those become `-`.
+fn qa_username(email: &str) -> anyhow::Result<String> {
+    let email = email.trim();
+    anyhow::ensure!(email.contains('@'), "{email} is not an email address");
+    let username: String = email
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(64)
+        .collect();
+    users::check_username(&username).map_err(anyhow::Error::msg)?;
+    Ok(username)
+}
 
 /// Runs a `user` command and returns what to print.
 pub async fn run(data_dir: &Path, mode: &Mode, command: &UserCommand) -> anyhow::Result<String> {
@@ -70,6 +90,28 @@ pub async fn run(data_dir: &Path, mode: &Mode, command: &UserCommand) -> anyhow:
                 record.user.username,
                 server.public_url.link(&format!("/setup/{token}"))
             ))
+        }
+        UserCommand::QaSession { email } => {
+            let username = qa_username(email)?;
+            let record = match users::find_by_username(&db, &username).await? {
+                Some(record) => record,
+                None => {
+                    let user =
+                        users::create(&db, &username, email.trim(), UserRole::User, now).await?;
+                    users::get(&db, &user.id)
+                        .await?
+                        .context("the account just created is missing")?
+                }
+            };
+            if record.disabled {
+                anyhow::bail!(
+                    "{} is locked: a session cannot be minted",
+                    record.user.username
+                );
+            }
+            let value = sessions::create(&db, &record.user.id, Some("qa-login"), now).await?;
+            users::record_login(&db, &record.user.id, now).await?;
+            Ok(value)
         }
         UserCommand::CreateAdmin {
             username,

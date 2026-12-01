@@ -70,6 +70,7 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/session", get(session))
+        .route("/auth/me", get(me))
         .route("/auth/password", post(change_password))
         .route("/auth/links/{token}", get(show_link).post(use_link))
         .route("/auth/sessions", get(list_sessions))
@@ -369,6 +370,16 @@ async fn session(
         },
         user: principal.and_then(|principal| principal.user().cloned()),
     })
+}
+
+/// The signed-in account's name and display name (an email address for a QA account); 401
+/// unless an account is signed in.
+async fn me(CurrentUser(principal): CurrentUser) -> Result<Json<SessionUser>, ApiError> {
+    principal
+        .user()
+        .cloned()
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("no account is signed in (server mode)"))
 }
 
 /// Server mode: the signed-in user changes their password; their other sessions end.

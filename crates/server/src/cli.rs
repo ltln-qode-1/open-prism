@@ -71,6 +71,9 @@ pub enum UserCommand {
         #[arg(long)]
         display_name: Option<String>,
     },
+    /// Print a session cookie value for the account of an email address, creating the account
+    /// when it does not exist. For QA: it signs in without a password.
+    QaSession { email: String },
 }
 
 #[derive(Debug, clap::Args)]
